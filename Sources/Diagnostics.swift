@@ -22,7 +22,7 @@ final class DiagnosticsStore: @unchecked Sendable {
     try? (directory as NSURL).setResourceValue(true, forKey: .isExcludedFromBackupKey)
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
     let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
-    log("INFO", "APP", "Diagnostics initialized; app=\(version) (\(build)), iOS=\(ProcessInfo.processInfo.operatingSystemVersionString), device=\(ProcessInfo.processInfo.operatingSystemVersionString).")
+    log("INFO", "APP", "Diagnostics initialized; app=\(version) (\(build)), OS=\(ProcessInfo.processInfo.operatingSystemVersionString).")
   }
 
   var logFileURL: URL {
@@ -81,8 +81,7 @@ final class DiagnosticsStore: @unchecked Sendable {
     ZTE Monitor diagnostic report
     Generated: \(ISO8601DateFormatter().string(from: Date()))
     App version/build: \(version) (\(build))
-    iOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
-    Device family: \(ProcessInfo.processInfo.operatingSystemVersionString)
+    OS: \(ProcessInfo.processInfo.operatingSystemVersionString)
     Privacy: request bodies, passwords, Wi-Fi keys and session tokens are not recorded.
     Router responses are summarized; raw response bodies are not included.
     ------------------------------------------------------------------------
