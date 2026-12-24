@@ -1110,7 +1110,7 @@ struct DiagnosticsView: View {
                 .background(AppPalette.background, in: RoundedRectangle(cornerRadius: 12))
             }
           }
-          Text("The log stays on this iPhone. Use Share log, then attach the .txt file to a GitHub issue or send it here. There is no automatic upload of your router data.")
+          Text("The log stays on this iPhone. Use Share log, then attach the .log file to a GitHub issue or send it here. There is no automatic upload of your router data.")
             .font(.caption2).foregroundStyle(AppPalette.muted)
         }.padding(18)
       }
