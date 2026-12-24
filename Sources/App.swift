@@ -13,6 +13,10 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var wifiNeighbors: [WiFiNeighbor] = []
   var wifiScanLoading = false
   var wifiScanError: String?
+  var fiberAlertsEnabled = UserDefaults.standard.object(forKey: "fiberAlertsEnabled") as? Bool ?? true {
+    didSet { UserDefaults.standard.set(fiberAlertsEnabled, forKey: "fiberAlertsEnabled") }
+  }
+  var fiberAlertsPermissionMessage: String?
   var qos = QoSStatus()
   var qosLoading = false
   var qosError: String?
@@ -28,11 +32,15 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var recipe = (UserDefaults.standard.data(forKey: "recipe").flatMap { try? JSONDecoder().decode(BlockRecipe.self, from: $0) }) ?? BlockRecipe() { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(recipe), forKey: "recipe") } }
   private var last: (Snapshot, Date)?
   private var lastPollError: String?
+  private var lastFiberDown: Bool?
+  private var fiberAlertStorageKey = "fiber-health-state-real"
   private var key: String { demo ? "demo" : "real" }
   private func saveBlocked() { if !demo { UserDefaults.standard.set(blocked.map(\.mac), forKey: "blocked") } }
   func connect(_ c: Credentials, demo: Bool) async {
     self.demo = demo
     let target = demo ? "demo router" : DiagnosticsStore.routerHost(c.host)
+    fiberAlertStorageKey = "fiber-health-state-\(demo ? "demo" : target)"
+    lastFiberDown = UserDefaults.standard.object(forKey: fiberAlertStorageKey) as? Bool
     DiagnosticsStore.shared.log("INFO", "CONNECT", "Connecting to \(target); demoMode=\(demo).")
     let r: any RouterAPI = demo ? MockRouter() : ZTERouterService(c)
     do {
@@ -43,10 +51,35 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
         blocked = (UserDefaults.standard.stringArray(forKey: "blocked") ?? []).map { Device(mac: $0, name: $0, ip: "", link: "Blocked") }
       }
       router = r; error = nil; lastPollError = nil
-      _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+      let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+      let notificationSettings = await UNUserNotificationCenter.current().notificationSettings()
+      if notificationSettings.authorizationStatus == .denied {
+        fiberAlertsPermissionMessage = "iOS has blocked notifications for ZTEMonitor. Enable them in Settings → Notifications."
+      } else {
+        fiberAlertsPermissionMessage = nil
+      }
+      DiagnosticsStore.shared.log("INFO", "NOTIFICATIONS", "Notification permission request completed; granted=\(granted), status=\(notificationSettings.authorizationStatus.rawValue).")
+      alertFiberHealth(firstSnapshot)
     } catch {
       self.error = error.localizedDescription
       DiagnosticsStore.shared.log("ERROR", "CONNECT", "Initial router connection failed: \(error.localizedDescription)")
+    }
+  }
+  func setFiberAlertsEnabled(_ enabled: Bool) async {
+    fiberAlertsEnabled = enabled
+    fiberAlertsPermissionMessage = nil
+    DiagnosticsStore.shared.log("INFO", "FIBER", "Fiber health notifications \(enabled ? "enabled" : "disabled") by user.")
+    guard enabled else { return }
+
+    let center = UNUserNotificationCenter.current()
+    var settings = await center.notificationSettings()
+    if settings.authorizationStatus == .notDetermined {
+      _ = try? await center.requestAuthorization(options: [.alert, .sound])
+      settings = await center.notificationSettings()
+    }
+    if settings.authorizationStatus == .denied {
+      fiberAlertsPermissionMessage = "Notifications are blocked by iOS. Enable ZTEMonitor under Settings → Notifications."
+      DiagnosticsStore.shared.log("WARN", "NOTIFICATIONS", "Fiber alerts are enabled in-app, but iOS notification permission is denied.")
     }
   }
   func refreshWiFi() async {
@@ -182,6 +215,7 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
           }
         }
         last = (s, now); snap = s; error = nil
+        alertFiberHealth(s)
         if let previousFailure = lastPollError {
           DiagnosticsStore.shared.log("INFO", "POLL", "Live router polling recovered after error: \(previousFailure)")
         }
@@ -200,6 +234,44 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
     }
     let r = router
     await Task.detached { await r?.logout() }.value
+  }
+  private func alertFiberHealth(_ snapshot: Snapshot) {
+    guard let isDown = snapshot.fiberDown else { return }
+    let previous = lastFiberDown
+    guard previous != isDown else { return }
+
+    lastFiberDown = isDown
+    UserDefaults.standard.set(isDown, forKey: fiberAlertStorageKey)
+
+    // Establish a healthy baseline silently; notify on an initial outage or a real transition.
+    guard fiberAlertsEnabled else { return }
+    let content = UNMutableNotificationContent()
+    content.sound = .default
+    content.threadIdentifier = "fiber-health"
+    if isDown {
+      content.title = "Fiber connection is down"
+      if snapshot.los {
+        content.body = "The router reports Loss of Signal (LOS). Check the fiber cable and provider line."
+      } else if let rx = snapshot.rx {
+        content.body = "Optical receive power is critically low (\(String(format: "%.2f", rx)) dBm)."
+      } else {
+        content.body = "The router reports that the fiber signal has been lost."
+      }
+    } else if previous == true {
+      content.title = "Fiber connection restored"
+      content.body = snapshot.rx.map { "Optical receive power is back to \(String(format: "%.2f", $0)) dBm." } ?? "The router reports that the fiber signal has returned."
+    } else {
+      return
+    }
+
+    let identifier = isDown ? "fiber-health-down-\(Int(Date().timeIntervalSince1970))" : "fiber-health-restored-\(Int(Date().timeIntervalSince1970))"
+    let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+    DiagnosticsStore.shared.log(isDown ? "ERROR" : "INFO", "FIBER", isDown ? "Fiber outage detected; scheduling a local notification." : "Fiber signal recovered; scheduling a recovery notification.")
+    UNUserNotificationCenter.current().add(request) { error in
+      if let error {
+        DiagnosticsStore.shared.log("ERROR", "NOTIFICATIONS", "Could not schedule fiber notification: \(error.localizedDescription)")
+      }
+    }
   }
   private func alertNew(_ devices: [Device]) {
     let stored = UserDefaults.standard.stringArray(forKey: "known-\(key)")
