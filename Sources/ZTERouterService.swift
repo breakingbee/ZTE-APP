@@ -27,23 +27,63 @@ actor ZTERouterService: RouterAPI {
     cfg.timeoutIntervalForResource = 90
     session = URLSession(configuration: cfg, delegate: TrustRouter(URL(string: c.host)?.host), delegateQueue: nil)
   }
+  private func diagnosticEndpoint(_ query: String) -> String {
+    var values: [String: String] = [:]
+    for part in query.split(separator: "&") {
+      let pair = part.split(separator: "=", maxSplits: 1).map(String.init)
+      if pair.count == 2, ["_type", "_tag", "APGetFrom"].contains(pair[0]) {
+        values[pair[0]] = pair[1]
+      }
+    }
+    let type = values["_type"] ?? "root"
+    let tag = values["_tag"] ?? "entry"
+    let scan = values["APGetFrom"].map { " APGetFrom=\($0)" } ?? ""
+    return "\(type)/\(tag)\(scan)"
+  }
   private func request(_ query: String, body: String? = nil, check: Bool = false) async throws -> String {
     guid += 1
+    let endpoint = diagnosticEndpoint(query)
     let stamp = query.isEmpty ? "" : "?\(query)&_=\(guid)"
-    guard let url = URL(string: "\(creds.host)/\(stamp)") else { throw RouterError("Bad router address") }
+    guard let url = URL(string: "\(creds.host)/\(stamp)") else {
+      DiagnosticsStore.shared.log("ERROR", "HTTP", "Invalid router URL for \(endpoint).")
+      throw RouterError("Bad router address")
+    }
     var r = URLRequest(url: url)
     r.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
     r.setValue(creds.host, forHTTPHeaderField: "Origin")
     r.setValue(creds.host + "/", forHTTPHeaderField: "Referer")
     r.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
+    let method = body == nil ? "GET" : "POST"
     if let body {
       r.httpMethod = "POST"; r.httpBody = Data(body.utf8)
       r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-      if check { r.setValue(try sign(body), forHTTPHeaderField: "Check") }
+      if check {
+        do { r.setValue(try sign(body), forHTTPHeaderField: "Check") }
+        catch {
+          DiagnosticsStore.shared.log("ERROR", "HTTP", "Request signing failed for \(endpoint): \(error.localizedDescription)")
+          throw error
+        }
+      }
     }
-    let (data, resp) = try await session.data(for: r)
-    guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw RouterError("Router returned an HTTP error") }
-    return String(decoding: data, as: UTF8.self)
+    let started = Date()
+    DiagnosticsStore.shared.log("DEBUG", "HTTP", "\(method) \(endpoint) started; bodyBytes=\(body.map { $0.utf8.count } ?? 0); signed=\(check)")
+    do {
+      let (data, response) = try await session.data(for: r)
+      guard let http = response as? HTTPURLResponse else {
+        throw RouterError("Router returned a non-HTTP response for \(endpoint).")
+      }
+      let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+      DiagnosticsStore.shared.log("DEBUG", "HTTP", "\(method) \(endpoint) -> HTTP \(http.statusCode), \(data.count) response bytes, \(elapsed) ms")
+      guard http.statusCode == 200 else {
+        throw RouterError("Router returned HTTP \(http.statusCode) for \(endpoint).")
+      }
+      return String(decoding: data, as: UTF8.self)
+    } catch {
+      let ns = error as NSError
+      let elapsed = Int(Date().timeIntervalSince(started) * 1000)
+      DiagnosticsStore.shared.log("ERROR", "HTTP", "\(method) \(endpoint) failed after \(elapsed) ms: \(ns.domain) code=\(ns.code); \(error.localizedDescription)")
+      throw error
+    }
   }
   private func sha(_ s: String) -> String { SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined() }
   private func sign(_ body: String) throws -> String {
@@ -59,6 +99,7 @@ actor ZTERouterService: RouterAPI {
     return t
   }
   private func login() async throws {
+    DiagnosticsStore.shared.log("INFO", "SESSION", "Router login sequence started for \(DiagnosticsStore.routerHost(creds.host)).")
     _ = try await request("")
     let t = try await token()
     let salt = try await request("_type=loginData&_tag=login_token")
@@ -66,9 +107,13 @@ actor ZTERouterService: RouterAPI {
     let reply = json(try await request("_type=loginData&_tag=login_entry", body: "action=login&Password=\(sha(creds.password + salt))&Username=\(enc(creds.user))&_sessionTOKEN=\(enc(t))"))
     let msg = reply["loginErrMsg"] as? String ?? ""
     let lock = Int("\(reply["lockingTime"] ?? 0)") ?? 0
-    guard !reply.isEmpty, msg.isEmpty, lock == 0 else { throw RouterError(msg.isEmpty ? "Login failed or locked" : msg) }
+    guard !reply.isEmpty, msg.isEmpty, lock == 0 else {
+      DiagnosticsStore.shared.log("ERROR", "SESSION", "Router login rejected; responseEmpty=\(reply.isEmpty), lockSeconds=\(lock), routerMessagePresent=\(!msg.isEmpty).")
+      throw RouterError(msg.isEmpty ? "Login failed or locked" : msg)
+    }
     _ = try await request("")
     loggedIn = true
+    DiagnosticsStore.shared.log("INFO", "SESSION", "Router login succeeded.")
   }
   /// Serialises operations: the router needs view-then-data with nothing in between.
   private func exclusive<T>(_ work: () async throws -> T) async throws -> T {
@@ -76,11 +121,18 @@ actor ZTERouterService: RouterAPI {
     busy = true; defer { busy = false }
     if !loggedIn { try await login() }
     do {
-      let v = try await work()
-      return v
-    } catch let e as RouterError where e.errorDescription == "SessionTimeout" {
-      try await login()
       return try await work()
+    } catch let error as RouterError where error.errorDescription == "SessionTimeout" {
+      DiagnosticsStore.shared.log("WARN", "SESSION", "Router reported SessionTimeout during an operation; refreshing login and retrying that operation once.")
+      do {
+        try await login()
+        let retried = try await work()
+        DiagnosticsStore.shared.log("INFO", "SESSION", "Operation succeeded after session renewal.")
+        return retried
+      } catch {
+        DiagnosticsStore.shared.log("ERROR", "SESSION", "Operation still failed after session renewal: \(error.localizedDescription)")
+        throw error
+      }
     }
   }
   private var writeToken: String?
@@ -126,14 +178,20 @@ actor ZTERouterService: RouterAPI {
     return value.addingPercentEncoding(withAllowedCharacters: safe) ?? value
   }
   private func postSigned(_ view: String, _ tag: String, _ fields: [(String, String)]) async throws -> String {
+    DiagnosticsStore.shared.log("INFO", "WRITE", "Preparing signed router write \(view)/\(tag); fields=[\(fields.map { $0.0 }.joined(separator: ","))]. Values are intentionally omitted.")
     try await openMenuView(view)
-    guard let token = writeToken, !token.isEmpty else { throw RouterError("Router did not provide a write-session token. Reconnect and try again.") }
+    guard let token = writeToken, !token.isEmpty else {
+      DiagnosticsStore.shared.log("ERROR", "WRITE", "Router did not provide the write-session token for \(view)/\(tag).")
+      throw RouterError("Router did not provide a write-session token. Reconnect and try again.")
+    }
     let all = fields + [("_sessionTOKEN", token)]
     let body = all.map { "\(formEncode($0.0))=\(formEncode($0.1))" }.joined(separator: "&")
     let response = try await request("_type=menuData&_tag=\(tag)", body: body, check: true)
     guard response.contains("<IF_ERRORSTR>SUCC</IF_ERRORSTR>") || response.contains("<IF_ERRORTYPE>SUCC</IF_ERRORTYPE>") else {
+      DiagnosticsStore.shared.log("ERROR", "WRITE", "Router write \(view)/\(tag) returned no SUCC marker; responseBytes=\(response.utf8.count).")
       throw RouterError("Router rejected the change. No success response was returned.")
     }
+    DiagnosticsStore.shared.log("INFO", "WRITE", "Router accepted signed write \(view)/\(tag).")
     return response
   }
   private func matches(_ pattern: String, _ s: String) -> [[String]] {
@@ -141,10 +199,17 @@ actor ZTERouterService: RouterAPI {
     return re.matches(in: s, range: NSRange(s.startIndex..., in: s)).map { m in (1..<m.numberOfRanges).map { Range(m.range(at: $0), in: s).map { String(s[$0]) } ?? "" } }
   }
   private func parse(_ xml: String) throws -> [[String: String]] {
-    if xml.contains("SessionTimeout</IF_ERRORSTR>") { throw RouterError("SessionTimeout") }
-    return matches("<Instance>(.*?)</Instance>", xml).map { inst in
+    if xml.contains("SessionTimeout</IF_ERRORSTR>") {
+      DiagnosticsStore.shared.log("WARN", "SESSION", "Router XML returned SessionTimeout.")
+      throw RouterError("SessionTimeout")
+    }
+    let rows = matches("<Instance>(.*?)</Instance>", xml).map { inst in
       Dictionary(matches("<ParaName>([^<]*)</ParaName>\\s*<ParaValue>([^<]*)</ParaValue>", inst[0]).map { ($0[0], $0[1]) }, uniquingKeysWith: { $1 })
     }
+    if rows.isEmpty {
+      DiagnosticsStore.shared.log("DEBUG", "PARSER", "Router response contained no Instance records; responseBytes=\(xml.utf8.count).")
+    }
+    return rows
   }
   private func parseObject(_ xml: String, _ objectName: String) throws -> [[String: String]] {
     let tag = NSRegularExpression.escapedPattern(for: objectName)
@@ -484,12 +549,14 @@ actor ZTERouterService: RouterAPI {
     }
   }
   func scanWiFiNeighbors() async throws -> [WiFiNeighbor] {
-    try await exclusive {
+    DiagnosticsStore.shared.log("INFO", "WIFI", "Starting nearby access-point scan for 2.4 GHz and 5 GHz.")
+    return try await exclusive {
       var found: [WiFiNeighbor] = []
       for (band, queryValue) in [("2.4 GHz", "ScanAP"), ("5 GHz", "ScanAP5g")] {
         try await openMenuView("wlanStaScanAP")
         let xml = try await request("_type=menuData&_tag=tot_wlan_wlan_profile_lua.lua&APGetFrom=\(queryValue)")
         let rows = try parse(xml)
+        DiagnosticsStore.shared.log("DEBUG", "WIFI", "\(band) scan returned \(rows.count) rows.")
         for row in rows {
           found.append(WiFiNeighbor(
             ssid: row["Essid"] ?? "",
@@ -502,6 +569,7 @@ actor ZTERouterService: RouterAPI {
           ))
         }
       }
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Nearby scan completed; found \(found.count) networks.")
       return found
     }
   }
@@ -526,16 +594,33 @@ actor ZTERouterService: RouterAPI {
           return QoSRule(id: row["_InstID"] ?? "\(kind)-\(index)", kind: kind, name: name, enabled: enabled, details: details.isEmpty ? "Router-defined settings" : details)
         }
       }
-      do { result.queues = makeRules(try await page("qosQueue", "qos_queue_lua.lua"), "Queue") }
-      catch { result.unavailable.append("Queues: \(error.localizedDescription)") }
+      do {
+        let rows = try await page("qosQueue", "qos_queue_lua.lua")
+        result.queues = makeRules(rows, "Queue")
+        DiagnosticsStore.shared.log("INFO", "QOS", "Queue endpoint returned \(rows.count) records.")
+      } catch {
+        result.unavailable.append("Queues: \(error.localizedDescription)")
+        DiagnosticsStore.shared.log("WARN", "QOS", "Queue endpoint unavailable: \(error.localizedDescription)")
+      }
       do {
         policerRows = try await page("qosSpeed", "qos_speed_lua.lua")
         result.policers = makeRules(policerRows, "Policer")
-      } catch { result.unavailable.append("Policers: \(error.localizedDescription)") }
-      do { result.shapers = makeRules(try await page("qosShaper", "qos_shaper_lua.lua"), "Shaper") }
-      catch { result.unavailable.append("Shapers: \(error.localizedDescription)") }
+        DiagnosticsStore.shared.log("INFO", "QOS", "Policer endpoint returned \(policerRows.count) records.")
+      } catch {
+        result.unavailable.append("Policers: \(error.localizedDescription)")
+        DiagnosticsStore.shared.log("WARN", "QOS", "Policer endpoint unavailable: \(error.localizedDescription)")
+      }
+      do {
+        let rows = try await page("qosShaper", "qos_shaper_lua.lua")
+        result.shapers = makeRules(rows, "Shaper")
+        DiagnosticsStore.shared.log("INFO", "QOS", "Shaper endpoint returned \(rows.count) records.")
+      } catch {
+        result.unavailable.append("Shapers: \(error.localizedDescription)")
+        DiagnosticsStore.shared.log("WARN", "QOS", "Shaper endpoint unavailable: \(error.localizedDescription)")
+      }
       do {
         classifierRows = try await page("qosType", "qos_type_lua.lua")
+        DiagnosticsStore.shared.log("INFO", "QOS", "Classifier endpoint returned \(classifierRows.count) records.")
         var limits: [String: DeviceSpeedLimit] = [:]
         for rule in classifierRows {
           let alias = rule["Alias"] ?? ""
@@ -556,7 +641,14 @@ actor ZTERouterService: RouterAPI {
           limits[mac] = limit
         }
         result.deviceLimits = limits.values.sorted { $0.mac < $1.mac }
-      } catch { result.unavailable.append("Per-device QoS rules: \(error.localizedDescription)") }
+      } catch {
+        result.unavailable.append("Per-device QoS rules: \(error.localizedDescription)")
+        DiagnosticsStore.shared.log("WARN", "QOS", "Per-device classifier endpoint unavailable: \(error.localizedDescription)")
+      }
+      DiagnosticsStore.shared.log("INFO", "QOS", "QoS read finished: queues=\(result.queues.count), policers=\(result.policers.count), shapers=\(result.shapers.count), deviceLimits=\(result.deviceLimits.count), unavailable=\(result.unavailable.count).")
+      if result.queues.isEmpty && result.policers.isEmpty && result.shapers.isEmpty && result.deviceLimits.isEmpty {
+        DiagnosticsStore.shared.log("WARN", "QOS", "All QoS collections are empty; verify firmware support and returned instance structures.")
+      }
       return result
     }
   }
@@ -595,13 +687,16 @@ actor ZTERouterService: RouterAPI {
       ("PartialConformingAction", existing?["PartialConformingAction"] ?? "Null"),
       ("NonConformingAction", existing?["NonConformingAction"] ?? "Drop")
     ]
+    DiagnosticsStore.shared.log("INFO", "QOS", "Writing policer alias=\(alias), rate=\(rateBps) bps, existing=\(existing != nil).")
     _ = try await postSigned("qosSpeed", "qos_speed_lua.lua", fields)
     let refreshed = try await page("qosSpeed", "qos_speed_lua.lua")
     guard let saved = refreshed.first(where: { $0["Alias"] == alias }),
           let savedID = saved["_InstID"], !savedID.isEmpty,
           saved["CommittedRate"] == rateBps else {
+      DiagnosticsStore.shared.log("ERROR", "QOS", "Policer read-back mismatch for alias=\(alias), requestedRate=\(rateBps), returnedRows=\(refreshed.count).")
       throw RouterError("The router did not confirm the QoS policer rate.")
     }
+    DiagnosticsStore.shared.log("INFO", "QOS", "Policer verified: alias=\(alias), instance=\(savedID), rate=\(rateBps) bps.")
     return (savedID, existing == nil)
   }
   private func upsertQoSClassifier(mac: String, direction: String, policerID: String, rows: [[String: String]]) async throws {
@@ -640,13 +735,16 @@ actor ZTERouterService: RouterAPI {
       ("PolicerQueue", policerID),
       ("TrafficClass", "1")
     ]
+    DiagnosticsStore.shared.log("INFO", "QOS", "Writing classifier alias=\(alias), policerInstance=\(policerID), direction=\(direction).")
     _ = try await postSigned("qosType", "qos_type_lua.lua", fields)
     let refreshed = try await page("qosType", "qos_type_lua.lua")
     guard let saved = refreshed.first(where: { $0["Alias"] == alias }),
           saved["PolicerQueue"] == policerID,
           saved["Enable"] == "1" else {
+      DiagnosticsStore.shared.log("ERROR", "QOS", "Classifier read-back mismatch for alias=\(alias), expectedPolicer=\(policerID), returnedRows=\(refreshed.count).")
       throw RouterError("The router did not confirm the device QoS classifier.")
     }
+    DiagnosticsStore.shared.log("INFO", "QOS", "Classifier verified: alias=\(alias), policerInstance=\(policerID).")
   }
   private func configureQoSDirection(mac: String, direction: String, rateMbps: Double?, classifierRows: [[String: String]], policerRows: [[String: String]]) async throws {
     let ruleAlias = qosAlias(mac, direction)
@@ -683,6 +781,10 @@ actor ZTERouterService: RouterAPI {
   func setDeviceSpeedLimits(_ mac: String, downloadMbps: Double?, uploadMbps: Double?) async throws {
     let target = normalizedMAC(mac)
     guard !target.isEmpty, target != "00:00:00:00:00:00" else { throw RouterError("Invalid device MAC address.") }
+    let label = DiagnosticsStore.maskedMAC(target)
+    let downLabel = downloadMbps.map { String(format: "%.4f", $0) } ?? "remove"
+    let upLabel = uploadMbps.map { String(format: "%.4f", $0) } ?? "remove"
+    DiagnosticsStore.shared.log("INFO", "QOS", "Applying device caps for \(label): download=\(downLabel) Mbps, upload=\(upLabel) Mbps.")
     try await exclusive {
       let policers = try await page("qosSpeed", "qos_speed_lua.lua")
       let classifiers = try await page("qosType", "qos_type_lua.lua")
@@ -721,14 +823,18 @@ actor ZTERouterService: RouterAPI {
       } else {
         uploadOK = false
       }
+      DiagnosticsStore.shared.log("INFO", "QOS", "Final verification for \(label): download=\(verifiedDownload.map { String(format: "%.4f", $0) } ?? "missing"), upload=\(verifiedUpload.map { String(format: "%.4f", $0) } ?? "missing"), downloadOK=\(downloadOK), uploadOK=\(uploadOK).")
       guard downloadOK && uploadOK else {
+        DiagnosticsStore.shared.log("ERROR", "QOS", "Device cap verification failed for \(label).")
         throw RouterError("The router did not confirm both per-device speed limits. Review QoS settings before retrying.")
       }
+      DiagnosticsStore.shared.log("INFO", "QOS", "Device cap operation completed and read-back matched for \(label).")
     }
   }
   func setWiFiChannel(_ band: String, _ channel: String) async throws {
     guard band == "2.4 GHz" || band == "5 GHz" else { throw RouterError("Unknown Wi-Fi band.") }
     let requested = channel.trimmingCharacters(in: .whitespacesAndNewlines)
+    DiagnosticsStore.shared.log("INFO", "WIFI", "Changing \(band) channel to \(requested).")
     guard requested.lowercased() == "auto" || Int(requested) != nil else { throw RouterError("Choose a valid channel or Auto.") }
     try await exclusive {
       let before = try await page("wlanBasic", "wlan_wlanbasicadconf_lua.lua")
@@ -759,8 +865,10 @@ actor ZTERouterService: RouterAPI {
           throw RouterError("Router did not confirm automatic channel selection.")
         }
       } else if Int(updated["Channel"] ?? "") != Int(requested) || wifiBool(updated["AutoChannelEnabled"]) == true {
+        DiagnosticsStore.shared.log("ERROR", "WIFI", "Channel read-back mismatch for \(band): requested=\(requested), actual=\(updated["Channel"] ?? "missing"), auto=\(updated["AutoChannelEnabled"] ?? "missing").")
         throw RouterError("Router read-back does not match the requested channel. Check the Wi-Fi settings before retrying.")
       }
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Channel change verified for \(band): requested=\(requested).")
     }
   }
   private func normalizedMAC(_ value: String) -> String {
@@ -783,6 +891,7 @@ actor ZTERouterService: RouterAPI {
     _ = recipe
     let targetMAC = normalizedMAC(mac)
     guard !targetMAC.isEmpty else { throw RouterError("Invalid device MAC address.") }
+    DiagnosticsStore.shared.log("INFO", "FIREWALL", "\(on ? "Blocking" : "Unblocking") Internet for device \(DiagnosticsStore.maskedMAC(targetMAC)).")
     try await exclusive {
       let globalRows = try await page("filterCriteria", "firewall_filterglobal_lua.lua")
       guard let global = globalRows.first else { throw RouterError("Router did not return its MAC-filter settings.") }
@@ -852,11 +961,16 @@ actor ZTERouterService: RouterAPI {
     }
   }
   func reboot() async throws {
+    DiagnosticsStore.shared.log("WARN", "MAINTENANCE", "Router reboot requested.")
     try await exclusive {
       _ = try await request("_type=menuView&_tag=rebootAndReset&Menu3Location=0")
       let body = "IF_ACTION=Restart&Btn_restart=&_sessionTOKEN=\(try await token())"
       let reply = try await request("_type=menuData&_tag=devmgr_restartmgr_lua.lua", body: body, check: true)
-      guard reply.contains(">SUCC") else { throw RouterError("Reboot rejected") }
+      guard reply.contains(">SUCC") else {
+        DiagnosticsStore.shared.log("ERROR", "MAINTENANCE", "Router reboot response did not contain SUCC marker.")
+        throw RouterError("Reboot rejected")
+      }
+      DiagnosticsStore.shared.log("INFO", "MAINTENANCE", "Router accepted reboot command; connection will be interrupted.")
       loggedIn = false
     }
   }
