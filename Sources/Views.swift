@@ -15,7 +15,11 @@ private enum AppPalette {
 
 private struct PremiumPanel<Content: View>: View {
   var padding: CGFloat = 16
-  @ViewBuilder var content: Content
+  let content: Content
+  init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
+    self.padding = padding
+    self.content = content()
+  }
   var body: some View {
     content
       .padding(padding)
@@ -950,34 +954,6 @@ struct SettingsView: View {
       }
       .background(AppPalette.background.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
-    }
-  }
-}
-
-@main struct ZTEMonitorApp: App {
-  @State private var model = AppModel()
-  @Environment(\.scenePhase) private var phase
-  private let notifier = Notifier()
-  init() { UNUserNotificationCenter.current().delegate = notifier }
-  var body: some Scene {
-    WindowGroup {
-      Group {
-        if model.router == nil { LoginView() } else {
-          TabView {
-            DashboardView().tabItem { Label("Home", systemImage: "house.fill") }
-            DevicesView().tabItem { Label("Devices", systemImage: "square.grid.2x2.fill") }
-            WiFiView().tabItem { Label("Wi-Fi", systemImage: "wifi") }
-            QoSView().tabItem { Label("QoS", systemImage: "slider.horizontal.3") }
-            SettingsView().tabItem { Label("More", systemImage: "ellipsis") }
-          }
-          .tint(AppPalette.cyan)
-        }
-      }
-      .environment(model)
-      .preferredColorScheme(.dark)
-      .task(id: "\(model.router != nil)\(phase == .background)\(model.paused)") {
-        if phase != .background && !model.paused { await model.poll() }
-      }
     }
   }
 }

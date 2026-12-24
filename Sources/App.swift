@@ -171,15 +171,17 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
       Group {
         if model.router == nil { LoginView() } else {
           TabView {
-            DashboardView().tabItem { Label("Dashboard", systemImage: "speedometer") }
-            DevicesView().tabItem { Label("Devices", systemImage: "desktopcomputer") }
+            DashboardView().tabItem { Label("Home", systemImage: "house.fill") }
+            DevicesView().tabItem { Label("Devices", systemImage: "square.grid.2x2.fill") }
             WiFiView().tabItem { Label("Wi-Fi", systemImage: "wifi") }
-            FiberHealthView().tabItem { Label("Fiber", systemImage: "cable.connector") }
-            SettingsView().tabItem { Label("Settings", systemImage: "gear") }
+            QoSView().tabItem { Label("QoS", systemImage: "slider.horizontal.3") }
+            SettingsView().tabItem { Label("More", systemImage: "ellipsis") }
           }
+          .tint(.cyan)
         }
       }
       .environment(model)
+      .preferredColorScheme(.dark)
       // restarts on resume; cancels (and logs out) in background or when paused
       .task(id: "\(model.router != nil)\(phase == .background)\(model.paused)") {
         if phase != .background && !model.paused { await model.poll() }
