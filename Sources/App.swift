@@ -27,30 +27,40 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var allowed = Set(UserDefaults.standard.stringArray(forKey: "allow") ?? []) { didSet { UserDefaults.standard.set(Array(allowed), forKey: "allow") } }
   var recipe = (UserDefaults.standard.data(forKey: "recipe").flatMap { try? JSONDecoder().decode(BlockRecipe.self, from: $0) }) ?? BlockRecipe() { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(recipe), forKey: "recipe") } }
   private var last: (Snapshot, Date)?
+  private var lastPollError: String?
   private var key: String { demo ? "demo" : "real" }
   private func saveBlocked() { if !demo { UserDefaults.standard.set(blocked.map(\.mac), forKey: "blocked") } }
   func connect(_ c: Credentials, demo: Bool) async {
     self.demo = demo
+    let target = demo ? "demo router" : DiagnosticsStore.routerHost(c.host)
+    DiagnosticsStore.shared.log("INFO", "CONNECT", "Connecting to \(target); demoMode=\(demo).")
     let r: any RouterAPI = demo ? MockRouter() : ZTERouterService(c)
     do {
-      _ = try await r.snapshot()
+      let firstSnapshot = try await r.snapshot()
+      DiagnosticsStore.shared.log("INFO", "CONNECT", "Initial router snapshot succeeded; devices=\(firstSnapshot.devices.count), links=\(firstSnapshot.links.count).")
       if !demo {
         Keychain.save(c)
         blocked = (UserDefaults.standard.stringArray(forKey: "blocked") ?? []).map { Device(mac: $0, name: $0, ip: "", link: "Blocked") }
       }
-      router = r; error = nil
+      router = r; error = nil; lastPollError = nil
       _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      self.error = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "CONNECT", "Initial router connection failed: \(error.localizedDescription)")
+    }
   }
   func refreshWiFi() async {
     guard let router, !wifiLoading else { return }
     wifiLoading = true
     defer { wifiLoading = false }
+    DiagnosticsStore.shared.log("INFO", "WIFI", "Refreshing Wi-Fi radio and SSID configuration.")
     do {
       wifi = try await router.wifiConfiguration()
       wifiError = nil
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Wi-Fi refresh succeeded; radios=\(wifi?.radios.count ?? 0), networks=\(wifi?.networks.count ?? 0).")
     } catch {
       wifiError = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "WIFI", "Wi-Fi refresh failed: \(error.localizedDescription)")
     }
   }
   var wifiSaving = false
@@ -58,13 +68,16 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
     guard let router, !wifiSaving else { return }
     wifiSaving = true
     defer { wifiSaving = false }
+    DiagnosticsStore.shared.log("INFO", "WIFI", "Saving Wi-Fi network settings; accessPointInstance=\(id), SSIDLength=\(ssid.utf8.count), newPasswordProvided=\(password != nil). Values omitted.")
     do {
       try await router.setWiFiNetwork(id, ssid: ssid, password: password)
       await refreshWiFi()
       wifiError = nil
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Wi-Fi network settings operation reported success.")
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch {
       wifiError = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "WIFI", "Wi-Fi network update failed: \(error.localizedDescription)")
       UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
   }
@@ -72,28 +85,41 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
     guard let router, !wifiScanLoading else { return }
     wifiScanLoading = true
     defer { wifiScanLoading = false }
+    DiagnosticsStore.shared.log("INFO", "WIFI", "User started a nearby-network scan.")
     do {
       wifiNeighbors = try await router.scanWiFiNeighbors()
       wifiScanError = nil
-    } catch { wifiScanError = error.localizedDescription }
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Nearby-network scan succeeded; networks=\(wifiNeighbors.count).")
+    } catch {
+      wifiScanError = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "WIFI", "Nearby-network scan failed: \(error.localizedDescription)")
+    }
   }
   func refreshQoS() async {
     guard let router, !qosLoading else { return }
     qosLoading = true
     defer { qosLoading = false }
+    DiagnosticsStore.shared.log("INFO", "QOS", "User requested QoS configuration refresh.")
     do {
       qos = try await router.qosStatus()
       qosError = nil
-    } catch { qosError = error.localizedDescription }
+      DiagnosticsStore.shared.log("INFO", "QOS", "QoS refresh succeeded; queues=\(qos.queues.count), policers=\(qos.policers.count), shapers=\(qos.shapers.count), deviceLimits=\(qos.deviceLimits.count), unavailable=\(qos.unavailable.count).")
+    } catch {
+      qosError = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "QOS", "QoS refresh failed: \(error.localizedDescription)")
+    }
   }
   func applyDeviceSpeedLimits(_ device: Device, downloadMbps: Double?, uploadMbps: Double?) async {
     guard let router else { return }
+    DiagnosticsStore.shared.log("INFO", "QOS", "User applied speed caps to \(DiagnosticsStore.maskedMAC(device.mac)); download=\(downloadMbps.map { String(format: "%.4f", $0) } ?? "remove"), upload=\(uploadMbps.map { String(format: "%.4f", $0) } ?? "remove") Mbps.")
     do {
       try await router.setDeviceSpeedLimits(device.mac, downloadMbps: downloadMbps, uploadMbps: uploadMbps)
       await refreshQoS()
+      DiagnosticsStore.shared.log("INFO", "QOS", "Device speed-limit operation returned success.")
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch {
       self.error = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "QOS", "Device speed-limit operation failed: \(error.localizedDescription)")
       UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
   }
@@ -101,11 +127,16 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
     guard let router, !channelChanging else { return }
     channelChanging = true
     defer { channelChanging = false }
+    DiagnosticsStore.shared.log("INFO", "WIFI", "User requested channel change: \(band) -> \(channel).")
     do {
       try await router.setWiFiChannel(band, channel)
       channelError = nil
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Channel change returned success; refreshing configuration.")
       await refreshWiFi()
-    } catch { channelError = error.localizedDescription }
+    } catch {
+      channelError = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "WIFI", "Channel change failed: \(error.localizedDescription)")
+    }
   }
   private func addingDeviceRates(to current: Snapshot, previous: (Snapshot, Date)?, now: Date) -> Snapshot {
     var updated = current
@@ -146,8 +177,20 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
           }
         }
         last = (s, now); snap = s; error = nil
+        if let previousFailure = lastPollError {
+          DiagnosticsStore.shared.log("INFO", "POLL", "Live router polling recovered after error: \(previousFailure)")
+        }
+        lastPollError = nil
         alertNew(s.devices)
-      } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+      } catch {
+        if !Task.isCancelled {
+          self.error = error.localizedDescription
+          if lastPollError != error.localizedDescription {
+            DiagnosticsStore.shared.log("ERROR", "POLL", "Live router polling failed: \(error.localizedDescription)")
+          }
+          lastPollError = error.localizedDescription
+        }
+      }
       try? await Task.sleep(for: .seconds(2.5))
     }
     let r = router
@@ -166,14 +209,17 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
     UserDefaults.standard.set(Array(known), forKey: "known-\(key)")
   }
   func setBlocked(_ d: Device, _ on: Bool) async {
+    DiagnosticsStore.shared.log("INFO", "FIREWALL", "User requested \(on ? "block" : "unblock") for \(DiagnosticsStore.maskedMAC(d.mac)).")
     do {
       try await router?.setBlocked(d.mac, on, recipe: recipe)
       blocked.removeAll { $0.mac == d.mac }
       if on { blocked.append(d) }
       saveBlocked()
+      DiagnosticsStore.shared.log("INFO", "FIREWALL", "Internet access change succeeded for \(DiagnosticsStore.maskedMAC(d.mac)).")
       UINotificationFeedbackGenerator().notificationOccurred(.success)
     } catch {
       self.error = error.localizedDescription
+      DiagnosticsStore.shared.log("ERROR", "FIREWALL", "Internet access change failed: \(error.localizedDescription)")
       UINotificationFeedbackGenerator().notificationOccurred(.error)
     }
   }
