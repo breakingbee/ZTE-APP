@@ -20,6 +20,30 @@ struct Device: Identifiable, Hashable {
     return "network"
   }
 }
+struct WiFiNeighbor: Identifiable, Hashable, Sendable {
+  var ssid: String
+  var bssid: String
+  var band: String
+  var signal: String
+  var noise: String
+  var channel: Int?
+  var secondaryChannel: Int?
+  var id: String { bssid.isEmpty ? "\(ssid)-\(band)-\(channel ?? 0)" : bssid }
+}
+struct QoSRule: Identifiable, Hashable, Sendable {
+  var id: String
+  var kind: String
+  var name: String
+  var enabled: Bool?
+  var details: String
+}
+struct QoSStatus: Hashable, Sendable {
+  var queues: [QoSRule] = []
+  var policers: [QoSRule] = []
+  var shapers: [QoSRule] = []
+  var unavailable: [String] = []
+  var isAvailable: Bool { !queues.isEmpty || !policers.isEmpty || !shapers.isEmpty }
+}
 struct WiFiRadio: Identifiable, Hashable, Sendable {
   let id: String
   var band: String
@@ -54,6 +78,8 @@ struct BlockRecipe: Codable { var view = "", data = "", block = "", unblock = ""
 protocol RouterAPI: Sendable {
   func snapshot() async throws -> Snapshot
   func wifiConfiguration() async throws -> WiFiConfiguration
+  func scanWiFiNeighbors() async throws -> [WiFiNeighbor]
+  func qosStatus() async throws -> QoSStatus
   func setBlocked(_ mac: String, _ blocked: Bool, recipe: BlockRecipe) async throws
   func reboot() async throws
   func logout() async
@@ -96,6 +122,21 @@ actor MockRouter: RouterAPI {
         WiFiNetwork(id: "ssid-1", ssid: "ExampleNet_2G", band: "2.4 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2),
         WiFiNetwork(id: "ssid-2", ssid: "ExampleNet_5G", band: "5 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2)
       ]
+    )
+  }
+  func scanWiFiNeighbors() async throws -> [WiFiNeighbor] {
+    [
+      WiFiNeighbor(ssid: "Neighbour_2G", bssid: "10:20:30:40:50:61", band: "2.4 GHz", signal: "-48", noise: "-94", channel: 1, secondaryChannel: nil),
+      WiFiNeighbor(ssid: "HomeNet", bssid: "10:20:30:40:50:62", band: "2.4 GHz", signal: "-63", noise: "-92", channel: 6, secondaryChannel: nil),
+      WiFiNeighbor(ssid: "OfficeWiFi", bssid: "10:20:30:40:50:63", band: "2.4 GHz", signal: "-77", noise: "-93", channel: 6, secondaryChannel: nil),
+      WiFiNeighbor(ssid: "FastNet", bssid: "10:20:30:40:50:64", band: "5 GHz", signal: "-58", noise: "-96", channel: 36, secondaryChannel: nil)
+    ]
+  }
+  func qosStatus() async throws -> QoSStatus {
+    QoSStatus(
+      queues: [QoSRule(id: "queue-1", kind: "Queue", name: "Default WAN queue", enabled: true, details: "WFQ · WAN · Weight 1")],
+      policers: [QoSRule(id: "policer-1", kind: "Policer", name: "Default traffic policer", enabled: true, details: "Committed / peak rate configured by router")],
+      shapers: [QoSRule(id: "shaper-1", kind: "Shaper", name: "WAN traffic shaper", enabled: true, details: "Router-managed shaping")]
     )
   }
   func setBlocked(_ mac: String, _ on: Bool, recipe: BlockRecipe) async throws { if on { blocked.insert(mac) } else { blocked.remove(mac) } }

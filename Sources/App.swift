@@ -10,6 +10,12 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var wifi: WiFiConfiguration?
   var wifiError: String?
   var wifiLoading = false
+  var wifiNeighbors: [WiFiNeighbor] = []
+  var wifiScanLoading = false
+  var wifiScanError: String?
+  var qos = QoSStatus()
+  var qosLoading = false
+  var qosError: String?
   var paused = false
   var demo = false
   var gaming = false
@@ -44,6 +50,24 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
     } catch {
       wifiError = error.localizedDescription
     }
+  }
+  func scanWiFi() async {
+    guard let router, !wifiScanLoading else { return }
+    wifiScanLoading = true
+    defer { wifiScanLoading = false }
+    do {
+      wifiNeighbors = try await router.scanWiFiNeighbors()
+      wifiScanError = nil
+    } catch { wifiScanError = error.localizedDescription }
+  }
+  func refreshQoS() async {
+    guard let router, !qosLoading else { return }
+    qosLoading = true
+    defer { qosLoading = false }
+    do {
+      qos = try await router.qosStatus()
+      qosError = nil
+    } catch { qosError = error.localizedDescription }
   }
   private func addingDeviceRates(to current: Snapshot, previous: (Snapshot, Date)?, now: Date) -> Snapshot {
     var updated = current

@@ -78,9 +78,58 @@ actor ZTERouterService: RouterAPI {
       return try await work()
     }
   }
+  private var writeToken: String?
+  private func decodeTokenLiteral(_ raw: String) -> String {
+    var out = ""
+    var index = raw.startIndex
+    while index < raw.endIndex {
+      if raw[index] == "\\" {
+        let x = raw.index(after: index)
+        if x < raw.endIndex, raw[x] == "x" {
+          let start = raw.index(after: x)
+          if let end = raw.index(start, offsetBy: 2, limitedBy: raw.endIndex),
+             let byte = UInt8(raw[start..<end], radix: 16) {
+            out.unicodeScalars.append(UnicodeScalar(byte))
+            index = end
+            continue
+          }
+        }
+      }
+      out.append(raw[index])
+      index = raw.index(after: index)
+    }
+    return out
+  }
+  private func openMenuView(_ view: String) async throws {
+    let html = try await request("_type=menuView&_tag=\(view)&Menu3Location=0")
+    let pattern = #"_sessionTmpToken\s*=\s*["']([^"']+)["']"#
+    if let regex = try? NSRegularExpression(pattern: pattern),
+       let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+       let range = Range(match.range(at: 1), in: html) {
+      writeToken = decodeTokenLiteral(String(html[range]))
+    } else {
+      writeToken = nil
+    }
+  }
   private func page(_ view: String, _ tag: String) async throws -> [[String: String]] {
-    _ = try await request("_type=menuView&_tag=\(view)&Menu3Location=0")
-    return try parse(await request("_type=menuData&_tag=\(tag)"))
+    try await openMenuView(view)
+    let xml = try await request("_type=menuData&_tag=\(tag)")
+    return try parse(xml)
+  }
+  private func formEncode(_ value: String) -> String {
+    let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+    return value.addingPercentEncoding(withAllowedCharacters: safe) ?? value
+  }
+  private func postSigned(_ view: String, _ tag: String, _ fields: [(String, String)]) async throws -> String {
+    try await openMenuView(view)
+    guard let token = writeToken, !token.isEmpty else { throw RouterError("Router did not provide a write-session token. Reconnect and try again.") }
+    let all = fields + [("_sessionTOKEN", token)]
+    let body = all.map { "\(formEncode($0.0))=\(formEncode($0.1))" }.joined(separator: "&")
+    let response = try await request("_type=menuData&_tag=\(tag)", body: body, check: true)
+    guard response.contains("<IF_ERRORSTR>SUCC</IF_ERRORSTR>") || response.contains("<IF_ERRORTYPE>SUCC</IF_ERRORTYPE>") else {
+      throw RouterError("Router rejected the change. No success response was returned.")
+    }
+    return response
   }
   private func matches(_ pattern: String, _ s: String) -> [[String]] {
     let re = try! NSRegularExpression(pattern: pattern, options: .dotMatchesLineSeparators)
@@ -211,16 +260,142 @@ actor ZTERouterService: RouterAPI {
       return WiFiConfiguration(radios: radios, networks: networks)
     }
   }
-  func setBlocked(_ mac: String, _ on: Bool, recipe: BlockRecipe) async throws {
-    let template = on ? recipe.block : recipe.unblock
-    guard !recipe.data.isEmpty, !template.isEmpty else { throw RouterError("Set up the block request in Settings first") }
+  func scanWiFiNeighbors() async throws -> [WiFiNeighbor] {
     try await exclusive {
-      let rows = try await page(recipe.view, recipe.data)
-      let inst = rows.first { $0.values.contains { $0.caseInsensitiveCompare(mac) == .orderedSame } }?["_InstID"]
-      if template.contains("{instid}") && inst == nil { throw RouterError("No router rule found for \(mac)") }
-      let body = template.replacingOccurrences(of: "{mac}", with: enc(mac)).replacingOccurrences(of: "{instid}", with: enc(inst ?? "")) + "&_sessionTOKEN=\(enc(try await token()))"
-      let reply = try await request("_type=menuData&_tag=\(recipe.data)", body: body, check: true)
-      guard reply.contains(">SUCC") else { throw RouterError("Router rejected the block request") }
+      var found: [WiFiNeighbor] = []
+      for (band, queryValue) in [("2.4 GHz", "ScanAP"), ("5 GHz", "ScanAP5g")] {
+        try await openMenuView("wlanStaScanAP")
+        let xml = try await request("_type=menuData&_tag=tot_wlan_wlan_profile_lua.lua&APGetFrom=\(queryValue)")
+        let rows = try parse(xml)
+        for row in rows {
+          found.append(WiFiNeighbor(
+            ssid: row["Essid"] ?? "",
+            bssid: row["MacAddr"] ?? "",
+            band: band,
+            signal: row["Signal"] ?? "–",
+            noise: row["Noise"] ?? "–",
+            channel: Int(row["Channel"] ?? ""),
+            secondaryChannel: Int(row["ScndChannel"] ?? "")
+          ))
+        }
+      }
+      return found
+    }
+  }
+  func qosStatus() async throws -> QoSStatus {
+    try await exclusive {
+      var result = QoSStatus()
+      func makeRules(_ rows: [[String: String]], _ kind: String) -> [QoSRule] {
+        rows.enumerated().map { index, row in
+          let name = row["Alias"] ?? row["Name"] ?? "\(kind) \(index + 1)"
+          let enabled = row["Enable"].map { $0 == "1" || $0.lowercased() == "true" }
+          let details: String
+          switch kind {
+          case "Queue":
+            details = [row["SchedulerAlgorithm"], row["QueueInterface"], row["Weight"].map { "Weight \($0)" }, row["ShapingRate"].map { "Shaping \($0)" }].compactMap { $0 }.joined(separator: " · ")
+          case "Policer":
+            details = [row["CommittedRate"].map { "Committed \($0)" }, row["PeakRate"].map { "Peak \($0)" }, row["MeterType"]].compactMap { $0 }.joined(separator: " · ")
+          default:
+            details = [row["Interface"], row["ShapingRate"].map { "Rate \($0)" }].compactMap { $0 }.joined(separator: " · ")
+          }
+          return QoSRule(id: row["_InstID"] ?? "\(kind)-\(index)", kind: kind, name: name, enabled: enabled, details: details.isEmpty ? "Router-defined settings" : details)
+        }
+      }
+      do { result.queues = makeRules(try await page("qosQueue", "qos_queue_lua.lua"), "Queue") }
+      catch { result.unavailable.append("Queues: \(error.localizedDescription)") }
+      do { result.policers = makeRules(try await page("qosSpeed", "qos_speed_lua.lua"), "Policer") }
+      catch { result.unavailable.append("Policers: \(error.localizedDescription)") }
+      do { result.shapers = makeRules(try await page("qosShaper", "qos_shaper_lua.lua"), "Shaper") }
+      catch { result.unavailable.append("Shapers: \(error.localizedDescription)") }
+      return result
+    }
+  }
+  private func normalizedMAC(_ value: String) -> String {
+    let hex = value.filter { $0.isHexDigit }.uppercased()
+    guard hex.count == 12 else { return "" }
+    return stride(from: 0, to: 12, by: 2).map { index in
+      let start = hex.index(hex.startIndex, offsetBy: index)
+      let end = hex.index(start, offsetBy: 2)
+      return String(hex[start..<end])
+    }.joined(separator: ":")
+  }
+  private func ruleMAC(_ row: [String: String]) -> String {
+    for key in ["SrcMacAddr", "MACAddress", "MacAddress"] {
+      let value = normalizedMAC(row[key] ?? "")
+      if !value.isEmpty { return value }
+    }
+    return ""
+  }
+  func setBlocked(_ mac: String, _ on: Bool, recipe: BlockRecipe) async throws {
+    _ = recipe
+    let targetMAC = normalizedMAC(mac)
+    guard !targetMAC.isEmpty else { throw RouterError("Invalid device MAC address.") }
+    try await exclusive {
+      let globalRows = try await page("filterCriteria", "firewall_filterglobal_lua.lua")
+      guard let global = globalRows.first else { throw RouterError("Router did not return its MAC-filter settings.") }
+      let target = (global["MacFilterTarget"] ?? "").lowercased()
+      guard target != "permit" else {
+        throw RouterError("The router is in whitelist mode. Changing it could disconnect other devices, so this action was refused.")
+      }
+      guard target == "discard" else {
+        throw RouterError("The router's MAC-filter mode is unknown. No changes were made.")
+      }
+
+      let currentRules = try await page("filterCriteria", "firewall_macfilterv3_lua.lua")
+      let matches = currentRules.filter { ruleMAC($0) == targetMAC }
+
+      if on {
+        if !matches.isEmpty { return }
+        if global["MacFilterEnable"] != "1" {
+          var fields: [(String, String)] = [
+            ("IF_ACTION", "Apply"),
+            ("_InstID", global["_InstID"] ?? ""),
+            ("MacFilterEnable", "1"),
+            ("MacFilterTarget", "Discard")
+          ]
+          if let value = global["UrlFilterEnable"], !value.isEmpty { fields.append(("UrlFilterEnable", value)) }
+          if let value = global["UrlFilterTarget"], !value.isEmpty { fields.append(("UrlFilterTarget", value)) }
+          _ = try await postSigned("filterCriteria", "firewall_filterglobal_lua.lua", fields)
+          let check = try await page("filterCriteria", "firewall_filterglobal_lua.lua")
+          guard check.first?["MacFilterEnable"] == "1", (check.first?["MacFilterTarget"] ?? "").lowercased() == "discard" else {
+            throw RouterError("Router did not confirm that the MAC blacklist was enabled.")
+          }
+        }
+        var fields: [(String, String)] = [
+          ("IF_ACTION", "Apply"),
+          ("_InstID", "-1"),
+          ("Name", "ZTEMonitor \(targetMAC.replacingOccurrences(of: ":", with: "").suffix(6))"),
+          ("Type", "Route"),
+          ("SrcMacAddr", targetMAC),
+          ("DstMacAddr", "00:00:00:00:00:00"),
+          ("Protocol", "ALL")
+        ]
+        for (index, octet) in targetMAC.split(separator: ":").enumerated() {
+          fields.append(("sub_SrcMacAddr\(index)", String(octet)))
+          fields.append(("sub_DstMacAddr\(index)", "00"))
+        }
+        _ = try await postSigned("filterCriteria", "firewall_macfilterv3_lua.lua", fields)
+        let verify = try await page("filterCriteria", "firewall_macfilterv3_lua.lua")
+        guard verify.contains(where: { ruleMAC($0) == targetMAC }) else {
+          throw RouterError("The router did not confirm the new block rule. Check the router before retrying.")
+        }
+      } else {
+        for rule in matches {
+          guard let instance = rule["_InstID"], !instance.isEmpty else { throw RouterError("Router rule ID is missing; cannot safely remove this block.") }
+          var fields: [(String, String)] = [("IF_ACTION", "Delete"), ("_InstID", instance)]
+          for key in ["Name", "Type", "SrcMacAddr", "DstMacAddr", "Protocol"] {
+            if let value = rule[key], !value.isEmpty { fields.append((key, value)) }
+          }
+          for (index, octet) in targetMAC.split(separator: ":").enumerated() {
+            fields.append(("sub_SrcMacAddr\(index)", String(octet)))
+          }
+          _ = try await postSigned("filterCriteria", "firewall_macfilterv3_lua.lua", fields)
+        }
+        let verify = try await page("filterCriteria", "firewall_macfilterv3_lua.lua")
+        guard !verify.contains(where: { ruleMAC($0) == targetMAC }) else {
+          throw RouterError("The router still reports this device as blocked.")
+        }
+      }
     }
   }
   func reboot() async throws {
