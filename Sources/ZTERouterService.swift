@@ -488,8 +488,22 @@ actor ZTERouterService: RouterAPI {
       }
       let verifiedDownload = verifiedRate("DOWN")
       let verifiedUpload = verifiedRate("UP")
-      let downloadOK = downloadMbps.map { verifiedDownload.map { abs($0 - $1) < 0.00001 } ?? false } ?? !finalClassifiers.contains(where: { $0["Alias"] == qosAlias(target, "DOWN") })
-      let uploadOK = uploadMbps.map { verifiedUpload.map { abs($0 - $1) < 0.00001 } ?? false } ?? !finalClassifiers.contains(where: { $0["Alias"] == qosAlias(target, "UP") })
+      let downloadOK: Bool
+      if let requested = downloadMbps, let verified = verifiedDownload {
+        downloadOK = abs(requested - verified) < 0.00001
+      } else if downloadMbps == nil {
+        downloadOK = !finalClassifiers.contains(where: { $0["Alias"] == qosAlias(target, "DOWN") })
+      } else {
+        downloadOK = false
+      }
+      let uploadOK: Bool
+      if let requested = uploadMbps, let verified = verifiedUpload {
+        uploadOK = abs(requested - verified) < 0.00001
+      } else if uploadMbps == nil {
+        uploadOK = !finalClassifiers.contains(where: { $0["Alias"] == qosAlias(target, "UP") })
+      } else {
+        uploadOK = false
+      }
       guard downloadOK && uploadOK else {
         throw RouterError("The router did not confirm both per-device speed limits. Review QoS settings before retrying.")
       }
