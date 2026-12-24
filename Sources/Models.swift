@@ -4,6 +4,12 @@ struct Credentials: Codable { var host = "http://192.168.1.1", user = "admin", p
 struct Device: Identifiable, Hashable {
   var mac, name, ip, link: String
   var rssi: Int?
+  // Station counters reported by wlan_client_stat_lua.lua (Wi-Fi clients only).
+  // TXBytes is traffic sent by the AP to the station; RXBytes is traffic received from it.
+  var downloadBytes: UInt64? = nil
+  var uploadBytes: UInt64? = nil
+  var downloadMbps: Double? = nil
+  var uploadMbps: Double? = nil
   var id: String { mac }
   var icon: String {
     let n = name.lowercased()
