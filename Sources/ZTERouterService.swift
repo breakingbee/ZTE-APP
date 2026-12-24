@@ -183,10 +183,21 @@ actor ZTERouterService: RouterAPI {
     if let regex = try? NSRegularExpression(pattern: pattern),
        let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
        let range = Range(match.range(at: 1), in: html) {
-      writeToken = decodeTokenLiteral(String(html[range]))
+      let decoded = decodeTokenLiteral(String(html[range]))
+      writeToken = decoded.isEmpty ? nil : decoded
     } else {
       writeToken = nil
     }
+    guard let writeToken, !writeToken.isEmpty else {
+      let rawTitle = matches("<title[^>]*>(.*?)</title>", html).first?.first ?? "no title"
+      let title = rawTitle.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+      let hasLoginMarker = html.localizedCaseInsensitiveContains("login")
+      let hasErrorMarker = html.localizedCaseInsensitiveContains("error") || html.localizedCaseInsensitiveContains("SessionTimeout")
+      DiagnosticsStore.shared.log("WARN", "PAGE", "menuView/\(view) did not provide _sessionTmpToken; bytes=\(html.utf8.count), title=\(title.prefix(80)), loginMarker=\(hasLoginMarker), errorMarker=\(hasErrorMarker). The page may be hidden or unsupported by this firmware.")
+      throw RouterError("Router did not provide a page session token for \(view). This page may be unavailable in the current firmware.")
+    }
+    DiagnosticsStore.shared.log("DEBUG", "PAGE", "menuView/\(view) established page context and supplied a fresh session token.")
   }
   private func page(_ view: String, _ tag: String) async throws -> [[String: String]] {
     try await openMenuView(view)
@@ -591,7 +602,10 @@ actor ZTERouterService: RouterAPI {
       var found: [WiFiNeighbor] = []
       for (band, queryValue) in [("2.4 GHz", "ScanAP"), ("5 GHz", "ScanAP5g")] {
         try await openMenuView("wlanStaScanAP")
-        let xml = try await request("_type=menuData&_tag=tot_wlan_wlan_profile_lua.lua&APGetFrom=\(queryValue)")
+        guard let pageToken = writeToken, !pageToken.isEmpty else {
+          throw RouterError("The router did not issue a scan-page token.")
+        }
+        let xml = try await request("_type=menuData&_tag=wlan_sta_wlan_profile_lua.lua&APGetFrom=\(queryValue)&_sessionTOKEN=\(formEncode(pageToken))")
         let rows = try parse(xml, context: "Wi-Fi scan \(band)")
         DiagnosticsStore.shared.log("DEBUG", "WIFI", "\(band) scan returned \(rows.count) rows.")
         for row in rows {
