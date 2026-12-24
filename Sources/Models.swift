@@ -28,7 +28,10 @@ struct WiFiNeighbor: Identifiable, Hashable, Sendable {
   var noise: String
   var channel: Int?
   var secondaryChannel: Int?
-  var id: String { bssid.isEmpty ? "\(ssid)-\(band)-\(channel ?? 0)" : bssid }
+  var id: String {
+    let address = bssid.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    return address.isEmpty ? "\(band)|\(ssid)|\(channel ?? 0)" : "\(band)|\(address)"
+  }
 }
 struct QoSRule: Identifiable, Hashable, Sendable {
   var id: String
@@ -80,6 +83,11 @@ struct Snapshot {
   var devices: [Device] = []
   var sent = 0.0, received = 0.0   // router side: sent = client download
   var rx: Double?, tx: Double?, temp: Double?, los = false
+  var losReported = false
+  var fiberDown: Bool? {
+    guard losReported || rx != nil else { return nil }
+    return los || (rx.map { $0 < -27 } ?? false)
+  }
   var cpu: Double?, mem: Double?, uptime: Int?
 }
 struct BlockRecipe: Codable { var view = "", data = "", block = "", unblock = "" }
