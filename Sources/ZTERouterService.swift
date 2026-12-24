@@ -16,6 +16,8 @@ actor ZTERouterService: RouterAPI {
   private let creds: Credentials
   private let session: URLSession
   private var loggedIn = false, busy = false
+  private var loggedSnapshotFailures: [String: String] = [:]
+  private var loggedSessionTimeout = false
   private var guid = Int(Date().timeIntervalSince1970 * 1000)
   init(_ c: Credentials) {
     creds = c
@@ -54,6 +56,8 @@ actor ZTERouterService: RouterAPI {
     r.setValue(creds.host + "/", forHTTPHeaderField: "Referer")
     r.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
     let method = body == nil ? "GET" : "POST"
+    let pollingTags = ["optical_info_lua.lua", "devmgr_statusmgr_lua.lua", "status_lan_info_lua.lua", "wlan_wlanstatus_lua.lua", "wlan_client_stat_lua.lua", "accessdev_landevs_lua.lua"]
+    let isPollingRequest = pollingTags.contains { endpoint.contains($0) }
     if let body {
       r.httpMethod = "POST"; r.httpBody = Data(body.utf8)
       r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -66,22 +70,31 @@ actor ZTERouterService: RouterAPI {
       }
     }
     let started = Date()
-    DiagnosticsStore.shared.log("DEBUG", "HTTP", "\(method) \(endpoint) started; bodyBytes=\(body.map { $0.utf8.count } ?? 0); signed=\(check)")
+    if !isPollingRequest {
+      DiagnosticsStore.shared.log("DEBUG", "HTTP", "\(method) \(endpoint) started; bodyBytes=\(body.map { $0.utf8.count } ?? 0); signed=\(check)")
+    }
     do {
       let (data, response) = try await session.data(for: r)
       guard let http = response as? HTTPURLResponse else {
         throw RouterError("Router returned a non-HTTP response for \(endpoint).")
       }
       let elapsed = Int(Date().timeIntervalSince(started) * 1000)
-      DiagnosticsStore.shared.log("DEBUG", "HTTP", "\(method) \(endpoint) -> HTTP \(http.statusCode), \(data.count) response bytes, \(elapsed) ms")
+      if !isPollingRequest {
+        DiagnosticsStore.shared.log("DEBUG", "HTTP", "\(method) \(endpoint) -> HTTP \(http.statusCode), \(data.count) response bytes, \(elapsed) ms")
+      }
       guard http.statusCode == 200 else {
         throw RouterError("Router returned HTTP \(http.statusCode) for \(endpoint).")
       }
+      if isPollingRequest { loggedSnapshotFailures.removeValue(forKey: endpoint) }
       return String(decoding: data, as: UTF8.self)
     } catch {
       let ns = error as NSError
       let elapsed = Int(Date().timeIntervalSince(started) * 1000)
-      DiagnosticsStore.shared.log("ERROR", "HTTP", "\(method) \(endpoint) failed after \(elapsed) ms: \(ns.domain) code=\(ns.code); \(error.localizedDescription)")
+      let failure = "\(ns.domain):\(ns.code):\(error.localizedDescription)"
+      if !isPollingRequest || loggedSnapshotFailures[endpoint] != failure {
+        DiagnosticsStore.shared.log("ERROR", "HTTP", "\(method) \(endpoint) failed after \(elapsed) ms: \(ns.domain) code=\(ns.code); \(error.localizedDescription)")
+        if isPollingRequest { loggedSnapshotFailures[endpoint] = failure }
+      }
       throw error
     }
   }
@@ -113,6 +126,7 @@ actor ZTERouterService: RouterAPI {
     }
     _ = try await request("")
     loggedIn = true
+    loggedSessionTimeout = false
     DiagnosticsStore.shared.log("INFO", "SESSION", "Router login succeeded.")
   }
   /// Serialises operations: the router needs view-then-data with nothing in between.
@@ -200,16 +214,15 @@ actor ZTERouterService: RouterAPI {
   }
   private func parse(_ xml: String) throws -> [[String: String]] {
     if xml.contains("SessionTimeout</IF_ERRORSTR>") {
-      DiagnosticsStore.shared.log("WARN", "SESSION", "Router XML returned SessionTimeout.")
+      if !loggedSessionTimeout {
+        DiagnosticsStore.shared.log("WARN", "SESSION", "Router XML returned SessionTimeout.")
+        loggedSessionTimeout = true
+      }
       throw RouterError("SessionTimeout")
     }
-    let rows = matches("<Instance>(.*?)</Instance>", xml).map { inst in
+    return matches("<Instance>(.*?)</Instance>", xml).map { inst in
       Dictionary(matches("<ParaName>([^<]*)</ParaName>\\s*<ParaValue>([^<]*)</ParaValue>", inst[0]).map { ($0[0], $0[1]) }, uniquingKeysWith: { $1 })
     }
-    if rows.isEmpty {
-      DiagnosticsStore.shared.log("DEBUG", "PARSER", "Router response contained no Instance records; responseBytes=\(xml.utf8.count).")
-    }
-    return rows
   }
   private func parseObject(_ xml: String, _ objectName: String) throws -> [[String: String]] {
     let tag = NSRegularExpression.escapedPattern(for: objectName)
@@ -362,6 +375,7 @@ actor ZTERouterService: RouterAPI {
   func setWiFiNetwork(_ id: String, ssid: String, password: String?) async throws {
     try await validateSSID(ssid)
     if let password { try validateWiFiPassword(password) }
+    DiagnosticsStore.shared.log("INFO", "WIFI", "Router credential update started; accessPointInstance=\(id), SSIDLength=\(ssid.utf8.count), passwordChangeRequested=\(password != nil). No credential values are logged.")
     try await exclusive {
       try await openMenuView("wlanBasic")
       let xml = try await request("_type=menuData&_tag=wlan_wlansssidconf_lua.lua")
@@ -468,11 +482,12 @@ actor ZTERouterService: RouterAPI {
           verifiedPassword = try aesDecrypt(verifiedPassword, key: verifyToken, iv: String(verifyToken.reversed()))
         }
         guard verifiedPassword == targetPassword else {
+          DiagnosticsStore.shared.log("ERROR", "WIFI", "Wi-Fi password read-back mismatch for accessPointInstance=\(id).")
           throw RouterError("The router did not confirm the new Wi-Fi password. Check the router settings before retrying.")
         }
       }
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Wi-Fi network read-back verified for accessPointInstance=\(id); SSID and applicable credential matched.")
     }
-  }
   private func wifiBand(_ row: [String: String]) -> String {
     let raw = [row["Band"], row["WLANViewName"], row["_InstID"]].compactMap { $0 }.joined(separator: " ").lowercased()
     if raw.contains("5ghz") || raw.contains("5 ghz") || raw.contains("rd2") || raw.contains("wlan5") { return "5 GHz" }
