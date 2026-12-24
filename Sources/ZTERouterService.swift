@@ -128,7 +128,12 @@ actor ZTERouterService: RouterAPI {
           let alias = i["AliasName"] ?? ""
           if s.devices.contains(where: { $0.mac == mac }) { continue }
           let link = wifi ? (i["BAND"] ?? "Wi-Fi") : (alias.isEmpty ? "LAN" : alias)
-          s.devices.append(Device(mac: mac, name: i["HostName"] ?? mac, ip: i["IPAddress"] ?? "", link: link, rssi: i["RSSI"].flatMap(Int.init)))
+          // F6600P station counters are per wireless client. RXBytes = client upload;
+          // TXBytes = client download. Wired clients have no per-device byte counters
+          // in the documented accessdev_landevs response, so keep these nil for LAN.
+          let downloadBytes = wifi ? UInt64(i["TXBytes"] ?? "") : nil
+          let uploadBytes = wifi ? UInt64(i["RXBytes"] ?? "") : nil
+          s.devices.append(Device(mac: mac, name: i["HostName"] ?? mac, ip: i["IPAddress"] ?? "", link: link, rssi: i["RSSI"].flatMap(Int.init), downloadBytes: downloadBytes, uploadBytes: uploadBytes))
         }
       }
       return s
