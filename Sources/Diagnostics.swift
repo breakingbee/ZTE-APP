@@ -103,7 +103,8 @@ final class DiagnosticsStore: @unchecked Sendable {
     var output = input
     let patterns: [(pattern: String, replacement: String)] = [
       (#"(?i)\b(password|keypassphrase|wepkey[0-9]*|_sessiontoken|_sessiontmptoken|authorization|check)\s*=\s*[^&\s,]+"#, "$1=[REDACTED]"),
-      (#"(?i)bearer\s+[a-z0-9._~+/-]+=*"#, "Bearer [REDACTED]")
+      (#"(?i)bearer\s+[a-z0-9._~+/-]+=*"#, "Bearer [REDACTED]"),
+      (#"(?i)\b([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2})\b"#, "$1:$2:$3:**:**:$6")
     ]
     for item in patterns {
       if let regex = try? NSRegularExpression(pattern: item.pattern) {
