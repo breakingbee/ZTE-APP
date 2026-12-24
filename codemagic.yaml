@@ -9,6 +9,7 @@ workflows:
         script: brew install xcodegen && xcodegen
       - name: Build IPA
         script: |
+          set -e
           xcodebuild -project ZTEMonitor.xcodeproj -scheme ZTEMonitor -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ZTEMonitor.app Payload/

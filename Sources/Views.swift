@@ -103,7 +103,7 @@ struct DashboardView: View {
   private func speed(_ title: String, _ value: Double, _ icon: String) -> some View {
     VStack(alignment: .leading) {
       Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
-      Text(String(format: "%.1f", value)).font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit().contentTransition(.numericText()) + Text(" Mbps").font(.footnote)
+      Text(String(format: "%.1f", value)).font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit() + Text(" Mbps").font(.footnote)
     }
   }
 }
@@ -123,8 +123,23 @@ struct DevicesView: View {
          Section("\(group) · \(groups[group]?.count ?? 0)") {
           // strongest signal first
           ForEach((groups[group] ?? []).sorted { ($0.rssi ?? -999) > ($1.rssi ?? -999) }) { d in
+            row(d)
+          }
+         }
+        }
+      }
+      .searchable(text: $search)
+      .navigationTitle("Devices")
+      .alert("Nickname", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
+        TextField("Name", text: $nick)
+        Button("Save") { if let d = editing { model.nicknames[d.mac] = nick.isEmpty ? nil : nick } }
+        Button("Cancel", role: .cancel) {}
+      }
+    }
+  }
+  private func row(_ d: Device) -> some View {
           let isBlocked = model.blocked.contains { $0.mac == d.mac }
-          HStack {
+          return HStack {
             Image(systemName: isBlocked ? "snowflake" : d.icon).frame(width: 30)
             VStack(alignment: .leading) {
               Text(model.nicknames[d.mac] ?? d.name)
@@ -144,18 +159,6 @@ struct DevicesView: View {
           .swipeActions(edge: .leading) {
             Button("Whitelist") { model.allowed.formSymmetricDifference([d.mac]) }.tint(.yellow)
           }
-          }
-         }
-        }
-      }
-      .searchable(text: $search)
-      .navigationTitle("Devices")
-      .alert("Nickname", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-        TextField("Name", text: $nick)
-        Button("Save") { if let d = editing { model.nicknames[d.mac] = nick.isEmpty ? nil : nick } }
-        Button("Cancel", role: .cancel) {}
-      }
-    }
   }
 }
 struct FiberHealthView: View {
