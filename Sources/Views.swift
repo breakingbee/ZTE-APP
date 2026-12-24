@@ -117,6 +117,10 @@ struct DevicesView: View {
     NavigationStack {
       List {
         if let e = model.error { Text(e).foregroundStyle(.red) }
+        Section {
+          Text("Live traffic and connection totals are available for Wi-Fi clients. Wired devices currently show identity only; the router exposes wired traffic by LAN port, not per device.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
         let all = (online + model.blocked).filter { d in search.isEmpty || "\(model.nicknames[d.mac] ?? d.name) \(d.ip) \(d.mac)".localizedCaseInsensitiveContains(search) }
         let groups = Dictionary(grouping: all, by: \.link)
         ForEach(groups.keys.sorted(), id: \.self) { group in
@@ -137,13 +141,28 @@ struct DevicesView: View {
       }
     }
   }
+  private func formattedBytes(_ value: UInt64) -> String {
+    ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
+  }
   private func row(_ d: Device) -> some View {
           let isBlocked = model.blocked.contains { $0.mac == d.mac }
           return HStack {
             Image(systemName: isBlocked ? "snowflake" : d.icon).frame(width: 30)
-            VStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 3) {
               Text(model.nicknames[d.mac] ?? d.name)
               Text("\(d.ip) · \(d.mac)\(d.rssi.map { " · \($0) dBm" } ?? "")").font(.caption).foregroundStyle(.secondary)
+              if d.downloadBytes != nil || d.uploadBytes != nil {
+                if let down = d.downloadMbps, let up = d.uploadMbps {
+                  Text(String(format: "↓ %.2f Mbps  ↑ %.2f Mbps", down, up))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.primary)
+                } else {
+                  Text("Measuring live traffic…").font(.caption).foregroundStyle(.secondary)
+                }
+                if let down = d.downloadBytes, let up = d.uploadBytes {
+                  Text("Since Wi-Fi connection: ↓ \(formattedBytes(down)) · ↑ \(formattedBytes(up))")
+                    .font(.caption2).foregroundStyle(.secondary)
+                }
+              }
             }
             Spacer()
             if model.allowed.contains(d.mac) { Image(systemName: "star.fill").foregroundStyle(.yellow) }
