@@ -31,11 +31,36 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
       _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     } catch { self.error = error.localizedDescription }
   }
+  private func addingDeviceRates(to current: Snapshot, previous: (Snapshot, Date)?, now: Date) -> Snapshot {
+    var updated = current
+    guard let (previousSnapshot, previousTime) = previous else { return updated }
+    let interval = now.timeIntervalSince(previousTime)
+    guard interval > 0 else { return updated }
+    let previousByMAC = Dictionary(uniqueKeysWithValues: previousSnapshot.devices.map { ($0.mac, $0) })
+    for index in updated.devices.indices {
+      guard let previous = previousByMAC[updated.devices[index].mac],
+            let currentDown = updated.devices[index].downloadBytes,
+            let previousDown = previous.downloadBytes,
+            let currentUp = updated.devices[index].uploadBytes,
+            let previousUp = previous.uploadBytes else {
+        updated.devices[index].downloadMbps = nil
+        updated.devices[index].uploadMbps = nil
+        continue
+      }
+      // A counter reset (for example, after Wi-Fi reassociation) starts a new baseline.
+      let downDelta = currentDown >= previousDown ? currentDown - previousDown : 0
+      let upDelta = currentUp >= previousUp ? currentUp - previousUp : 0
+      updated.devices[index].downloadMbps = Double(downDelta) * 8 / interval / 1_000_000
+      updated.devices[index].uploadMbps = Double(upDelta) * 8 / interval / 1_000_000
+    }
+    return updated
+  }
   func poll() async {
     last = nil
     while !Task.isCancelled, let router {
       do {
-        let s = try await router.snapshot(), now = Date()
+        let raw = try await router.snapshot(), now = Date()
+        let s = addingDeviceRates(to: raw, previous: last, now: now)
         if let (p, t) = last {
           let dt = now.timeIntervalSince(t)
           let mbps = { (new: Double, old: Double) in max(0, new - old) * 8 / dt / 1e6 }
