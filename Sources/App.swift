@@ -3,8 +3,12 @@ import UserNotifications
 struct Sample: Identifiable { let id = Date(); let down, up: Double }
 @Observable @MainActor final class AppModel {
   var router: (any RouterAPI)?
-  var snap = Snapshot(), samples: [Sample] = [], error: String?
-  var paused = false, demo = false, gaming = false
+  var snap = Snapshot()
+  var samples: [Sample] = []
+  var error: String?
+  var paused = false
+  var demo = false
+  var gaming = false
   var blocked: [Device] = []
   private var gamed: [Device] = []
   var nicknames = UserDefaults.standard.dictionary(forKey: "nick") as? [String: String] ?? [:] { didSet { UserDefaults.standard.set(nicknames, forKey: "nick") } }
