@@ -484,6 +484,12 @@ private struct DeviceDetailView: View {
               if let rssi = device.rssi { LabeledContent("Signal", value: "\(rssi) dBm") }
             }.foregroundStyle(.white)
           }
+          if let error = model.error {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+              .font(.caption).foregroundStyle(AppPalette.orange)
+              .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+              .background(AppPalette.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+          }
           PremiumPanel {
             VStack(alignment: .leading, spacing: 12) {
               Eyebrow(title: "DEVICE SPEED LIMITS")

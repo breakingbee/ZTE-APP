@@ -456,7 +456,8 @@ actor ZTERouterService: RouterAPI {
       try await upsertQoSClassifier(mac: mac, direction: direction, policerID: policer.id, rows: classifiers)
     } catch {
       if policer.created {
-        if let created = try? await page("qosSpeed", "qos_speed_lua.lua").first(where: { $0["Alias"] == profileAlias }) {
+        let cleanupRows = try? await page("qosSpeed", "qos_speed_lua.lua")
+        if let created = cleanupRows?.first(where: { $0["Alias"] == profileAlias }) {
           try? await deleteQoSRecord("qosSpeed", "qos_speed_lua.lua", created)
         }
       }
