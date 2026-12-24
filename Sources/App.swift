@@ -7,6 +7,9 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var samples: [Sample] = []
   var error: String?
   var rates: [String: (down: Double, up: Double)] = [:]
+  var wifi: WiFiConfiguration?
+  var wifiError: String?
+  var wifiLoading = false
   var paused = false
   var demo = false
   var gaming = false
@@ -30,6 +33,17 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
       router = r; error = nil
       _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
     } catch { self.error = error.localizedDescription }
+  }
+  func refreshWiFi() async {
+    guard let router, !wifiLoading else { return }
+    wifiLoading = true
+    defer { wifiLoading = false }
+    do {
+      wifi = try await router.wifiConfiguration()
+      wifiError = nil
+    } catch {
+      wifiError = error.localizedDescription
+    }
   }
   private func addingDeviceRates(to current: Snapshot, previous: (Snapshot, Date)?, now: Date) -> Snapshot {
     var updated = current
@@ -123,6 +137,7 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
           TabView {
             DashboardView().tabItem { Label("Dashboard", systemImage: "speedometer") }
             DevicesView().tabItem { Label("Devices", systemImage: "desktopcomputer") }
+            WiFiView().tabItem { Label("Wi-Fi", systemImage: "wifi") }
             FiberHealthView().tabItem { Label("Fiber", systemImage: "cable.connector") }
             SettingsView().tabItem { Label("Settings", systemImage: "gear") }
           }

@@ -20,6 +20,27 @@ struct Device: Identifiable, Hashable {
     return "network"
   }
 }
+struct WiFiRadio: Identifiable, Hashable, Sendable {
+  let id: String
+  var band: String
+  var enabled: Bool?
+  var channel: String
+  var channelWidth: String
+  var standard: String
+}
+struct WiFiNetwork: Identifiable, Hashable, Sendable {
+  let id: String
+  var ssid: String
+  var band: String
+  var enabled: Bool?
+  var hidden: Bool?
+  var security: String
+  var associatedClients: Int?
+}
+struct WiFiConfiguration: Hashable, Sendable {
+  var radios: [WiFiRadio] = []
+  var networks: [WiFiNetwork] = []
+}
 /// A Wi-Fi network or LAN port that has its own byte counters
 struct Link: Identifiable { let id, name: String; var sent, received: Double }
 struct Snapshot {
@@ -32,6 +53,7 @@ struct Snapshot {
 struct BlockRecipe: Codable { var view = "", data = "", block = "", unblock = "" }
 protocol RouterAPI: Sendable {
   func snapshot() async throws -> Snapshot
+  func wifiConfiguration() async throws -> WiFiConfiguration
   func setBlocked(_ mac: String, _ blocked: Bool, recipe: BlockRecipe) async throws
   func reboot() async throws
   func logout() async
@@ -63,6 +85,18 @@ actor MockRouter: RouterAPI {
     s.devices = all.prefix(ticks > 5 ? 5 : 4).filter { !blocked.contains($0.0) }.map { Device(mac: $0.0, name: $0.1, ip: "192.168.1.\($0.0.suffix(2))", link: $0.2, rssi: $0.3 == 0 ? nil : $0.3) }
     s.rx = .random(in: -20 ... -19); s.tx = 2.3; s.temp = 44; s.cpu = .random(in: 8...30); s.mem = 47; s.uptime = 356_000 + ticks * 2
     return s
+  }
+  func wifiConfiguration() async throws -> WiFiConfiguration {
+    WiFiConfiguration(
+      radios: [
+        WiFiRadio(id: "radio-24", band: "2.4 GHz", enabled: true, channel: "6", channelWidth: "20 MHz", standard: "802.11n/ax"),
+        WiFiRadio(id: "radio-5", band: "5 GHz", enabled: true, channel: "36", channelWidth: "80 MHz", standard: "802.11ac/ax")
+      ],
+      networks: [
+        WiFiNetwork(id: "ssid-1", ssid: "ExampleNet_2G", band: "2.4 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2),
+        WiFiNetwork(id: "ssid-2", ssid: "ExampleNet_5G", band: "5 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2)
+      ]
+    )
   }
   func setBlocked(_ mac: String, _ on: Bool, recipe: BlockRecipe) async throws { if on { blocked.insert(mac) } else { blocked.remove(mac) } }
   func reboot() async throws { ticks = 0 }

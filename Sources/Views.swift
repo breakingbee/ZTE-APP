@@ -180,6 +180,94 @@ struct DevicesView: View {
           }
   }
 }
+
+struct WiFiView: View {
+  @Environment(AppModel.self) private var model
+  private func stateText(_ enabled: Bool?) -> String {
+    guard let enabled else { return "Status not reported" }
+    return enabled ? "Enabled" : "Disabled"
+  }
+  var body: some View {
+    NavigationStack {
+      List {
+        if model.wifiLoading && model.wifi == nil {
+          HStack { Spacer(); ProgressView("Reading router Wi-Fi settings…"); Spacer() }
+        }
+        if let error = model.wifiError {
+          Section("Could not read Wi-Fi settings") {
+            Text(error).foregroundStyle(.red)
+          }
+        }
+        if let config = model.wifi {
+          Section("Wireless radios") {
+            ForEach(config.radios) { radio in
+              VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                  Text(radio.band).font(.headline)
+                  Spacer()
+                  Text(stateText(radio.enabled))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(radio.enabled == true ? .green : radio.enabled == false ? .red : .secondary)
+                }
+                HStack(spacing: 14) {
+                  Label("Channel \(radio.channel)", systemImage: "dot.radiowaves.left.and.right")
+                  Label(radio.channelWidth, systemImage: "arrow.left.and.right")
+                }.font(.caption).foregroundStyle(.secondary)
+                Text(radio.standard).font(.caption).foregroundStyle(.secondary)
+              }.padding(.vertical, 4)
+            }
+          }
+          Section("Wi-Fi networks") {
+            ForEach(config.networks) { network in
+              VStack(alignment: .leading, spacing: 5) {
+                HStack {
+                  Text(network.ssid).font(.headline)
+                  Spacer()
+                  Text(stateText(network.enabled))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(network.enabled == true ? .green : network.enabled == false ? .red : .secondary)
+                }
+                HStack(spacing: 12) {
+                  Text(network.band)
+                  Text(network.security)
+                  if network.hidden == true { Label("Hidden", systemImage: "eye.slash") }
+                }.font(.caption).foregroundStyle(.secondary)
+                if let count = network.associatedClients {
+                  Text("\(count) connected client\(count == 1 ? "" : "s")")
+                    .font(.caption2).foregroundStyle(.secondary)
+                }
+              }.padding(.vertical, 4)
+            }
+          }
+        } else if !model.wifiLoading && model.wifiError == nil {
+          Section {
+            Text("Wi-Fi settings have not been loaded yet.")
+              .foregroundStyle(.secondary)
+          }
+        }
+        Section {
+          Text("This screen reads settings from the router. It does not expose or store Wi-Fi passwords, and changes are not enabled here yet.")
+            .font(.caption).foregroundStyle(.secondary)
+        }
+      }
+      .navigationTitle("Wi-Fi")
+      .toolbar {
+        ToolbarItem(placement: .topBarTrailing) {
+          Button {
+            Task { await model.refreshWiFi() }
+          } label: {
+            if model.wifiLoading { ProgressView() }
+            else { Label("Refresh", systemImage: "arrow.clockwise") }
+          }.disabled(model.wifiLoading)
+        }
+      }
+      .task {
+        if model.wifi == nil && !model.wifiLoading { await model.refreshWiFi() }
+      }
+    }
+  }
+}
+
 struct FiberHealthView: View {
   @Environment(AppModel.self) private var model
   var body: some View {
@@ -211,7 +299,7 @@ struct SettingsView: View {
           Button("Reboot", role: .destructive) { Task { do { try await model.router?.reboot() } catch { model.error = error.localizedDescription } } }
         }
       Button("Disconnect") {
-        Task { await model.router?.logout(); model.router = nil; model.samples = []; model.blocked = []; model.snap = Snapshot(); model.gaming = false }
+        Task { await model.router?.logout(); model.router = nil; model.samples = []; model.blocked = []; model.snap = Snapshot(); model.wifi = nil; model.wifiError = nil; model.gaming = false }
       }
     }
   }

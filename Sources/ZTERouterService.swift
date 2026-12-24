@@ -139,6 +139,78 @@ actor ZTERouterService: RouterAPI {
       return s
     }
   }
+  private func wifiBand(_ row: [String: String]) -> String {
+    let raw = [row["Band"], row["WLANViewName"], row["_InstID"]].compactMap { $0 }.joined(separator: " ").lowercased()
+    if raw.contains("5ghz") || raw.contains("5 ghz") || raw.contains("rd2") || raw.contains("wlan5") { return "5 GHz" }
+    if raw.contains("2.4ghz") || raw.contains("2.4 ghz") || raw.contains("rd1") || raw.contains("wlan1") || raw.contains("wlan2") || raw.contains("wlan3") || raw.contains("wlan4") { return "2.4 GHz" }
+    if let range = raw.range(of: #"ap([0-9]+)"#, options: .regularExpression),
+       let number = Int(raw[range].dropFirst(2)) {
+      return number >= 5 ? "5 GHz" : "2.4 GHz"
+    }
+    return row["Band"] ?? "Unknown band"
+  }
+  private func wifiBool(_ value: String?) -> Bool? {
+    guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !value.isEmpty else { return nil }
+    if ["1", "true", "yes", "on", "enabled"].contains(value) { return true }
+    if ["0", "false", "no", "off", "disabled"].contains(value) { return false }
+    return nil
+  }
+  private func wifiSecurity(_ row: [String: String]) -> String {
+    let beacon = (row["BeaconType"] ?? "").lowercased()
+    if beacon == "none" || beacon == "open" { return "Open" }
+    if beacon == "basic" { return "WEP" }
+    if beacon == "wpa" { return "WPA" }
+    if beacon == "wpaand11i" { return "WPA/WPA2" }
+    if beacon == "11i" {
+      return row["WPA3AuthMode"] == nil ? "WPA2" : "WPA2/WPA3"
+    }
+    if let mode = row["EncryptionType"], !mode.isEmpty { return mode }
+    return beacon.isEmpty ? "Unknown" : (row["BeaconType"] ?? "Unknown")
+  }
+  func wifiConfiguration() async throws -> WiFiConfiguration {
+    try await exclusive {
+      let radioRows = try await page("wlanBasic", "wlan_wlanbasicadconf_lua.lua")
+      let powerRows = try await page("wlanBasic", "wlan_wlanbasiconoff_lua.lua")
+      let ssidRows = try await page("wlanBasic", "wlan_wlansssidconf_lua.lua")
+
+      var powerByBand: [String: Bool] = [:]
+      for row in powerRows where row["Band"] != nil {
+        if let enabled = wifiBool(row["RadioStatus"]) {
+          powerByBand[wifiBand(row)] = enabled
+        }
+      }
+
+      let radios = radioRows
+        .filter { $0["Band"] != nil && ($0["Channel"] != nil || $0["BandWidth"] != nil || $0["Standard"] != nil) }
+        .map { row in
+          let band = wifiBand(row)
+          let auto = wifiBool(row["AutoChannelEnabled"]) == true
+          let channelValue = (row["Channel"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+          let channel = auto ? "Auto" : (channelValue.isEmpty || channelValue == "NULL" ? "Not reported" : channelValue)
+          let width = row["BandWidth"] ?? row["ChannelWidth"] ?? "Not reported"
+          let standard = row["Standard"] ?? "Not reported"
+          let enabled = powerByBand[band] ?? wifiBool(row["RadioStatus"]) ?? wifiBool(row["Enable"])
+          return WiFiRadio(id: row["_InstID"] ?? band, band: band, enabled: enabled, channel: channel, channelWidth: width, standard: standard)
+        }
+
+      let networks = ssidRows
+        .filter { $0["ESSID"] != nil }
+        .map { row in
+          let fallbackID = row["Alias"] ?? row["ESSID"] ?? "network"
+          return WiFiNetwork(
+            id: row["_InstID"] ?? fallbackID,
+            ssid: row["ESSID"] ?? "Unnamed network",
+            band: wifiBand(row),
+            enabled: wifiBool(row["Enable"]),
+            hidden: wifiBool(row["ESSIDHideEnable"]),
+            security: wifiSecurity(row),
+            associatedClients: row["AssociatedClients"].flatMap(Int.init)
+          )
+        }
+
+      return WiFiConfiguration(radios: radios, networks: networks)
+    }
+  }
   func setBlocked(_ mac: String, _ on: Bool, recipe: BlockRecipe) async throws {
     let template = on ? recipe.block : recipe.unblock
     guard !recipe.data.isEmpty, !template.isEmpty else { throw RouterError("Set up the block request in Settings first") }
