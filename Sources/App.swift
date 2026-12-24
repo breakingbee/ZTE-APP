@@ -53,6 +53,21 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
       wifiError = error.localizedDescription
     }
   }
+  var wifiSaving = false
+  func applyWiFiNetwork(_ id: String, ssid: String, password: String?) async {
+    guard let router, !wifiSaving else { return }
+    wifiSaving = true
+    defer { wifiSaving = false }
+    do {
+      try await router.setWiFiNetwork(id, ssid: ssid, password: password)
+      await refreshWiFi()
+      wifiError = nil
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+    } catch {
+      wifiError = error.localizedDescription
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
+  }
   func scanWiFi() async {
     guard let router, !wifiScanLoading else { return }
     wifiScanLoading = true

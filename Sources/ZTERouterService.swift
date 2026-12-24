@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import Security
+import CommonCrypto
 struct RouterError: LocalizedError { let errorDescription: String?; init(_ m: String) { errorDescription = m } }
 /// Accepts the router's self-signed certificate, for that host only.
 final class TrustRouter: NSObject, URLSessionDelegate {
@@ -145,6 +146,85 @@ actor ZTERouterService: RouterAPI {
       Dictionary(matches("<ParaName>([^<]*)</ParaName>\\s*<ParaValue>([^<]*)</ParaValue>", inst[0]).map { ($0[0], $0[1]) }, uniquingKeysWith: { $1 })
     }
   }
+  private func parseObject(_ xml: String, _ objectName: String) throws -> [[String: String]] {
+    let tag = NSRegularExpression.escapedPattern(for: objectName)
+    guard let payload = matches("<\\(tag)>(.*?)</\\(tag)>", xml).first?.first else { return [] }
+    return try parse(payload)
+  }
+  private func encodedFields(_ xml: String) -> Set<String> {
+    let values = matches("<encode>(.*?)</encode>", xml).compactMap { $0.first }
+    return Set(values.flatMap { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) } })
+  }
+  private func randomDigits(_ count: Int) throws -> String {
+    var bytes = [UInt8](repeating: 0, count: count)
+    let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+    guard status == errSecSuccess else { throw RouterError("Could not generate temporary Wi-Fi encryption material.") }
+    return bytes.map { String(Int($0) % 10) }.joined()
+  }
+  private func aesTransform(_ input: Data, keyText: String, ivText: String, operation: CCOperation) throws -> Data {
+    let key = Data(SHA256.hash(data: Data(keyText.utf8)))
+    let ivHash = Data(SHA256.hash(data: Data(ivText.utf8)))
+    let iv = Data(ivHash.prefix(kCCBlockSizeAES128))
+    var data = input
+    if operation == CCOperation(kCCEncrypt) {
+      let padding = (kCCBlockSizeAES128 - data.count % kCCBlockSizeAES128) % kCCBlockSizeAES128
+      if padding > 0 { data.append(Data(repeating: 0, count: padding)) }
+    }
+    guard !data.isEmpty, data.count % kCCBlockSizeAES128 == 0 else {
+      throw RouterError("Invalid encrypted Wi-Fi field length.")
+    }
+    let outputCapacity = data.count + kCCBlockSizeAES128
+    var output = Data(count: outputCapacity)
+    var moved = 0
+    let status: CCCryptorStatus = key.withUnsafeBytes { keyBytes in
+      iv.withUnsafeBytes { ivBytes in
+        data.withUnsafeBytes { inputBytes in
+          output.withUnsafeMutableBytes { outputBytes in
+            CCCrypt(
+              operation,
+              CCAlgorithm(kCCAlgorithmAES),
+              CCOptions(0),
+              keyBytes.baseAddress,
+              kCCKeySizeAES256,
+              ivBytes.baseAddress,
+              inputBytes.baseAddress,
+              data.count,
+              outputBytes.baseAddress,
+              outputCapacity,
+              &moved
+            )
+          }
+        }
+      }
+    }
+    guard status == kCCSuccess else { throw RouterError("The router's Wi-Fi secret could not be encrypted or decrypted safely.") }
+    output.count = moved
+    if operation == CCOperation(kCCEncrypt) { return output }
+    var bytes = [UInt8](output)
+    while bytes.last == 0 { bytes.removeLast() }
+    return Data(bytes)
+  }
+  private func aesEncrypt(_ plaintext: String, key: String, iv: String) throws -> String {
+    guard !plaintext.isEmpty else { return "" }
+    let cipher = try aesTransform(Data(plaintext.utf8), keyText: key, ivText: iv, operation: CCOperation(kCCEncrypt))
+    return cipher.base64EncodedString()
+  }
+  private func aesDecrypt(_ ciphertext: String, key: String, iv: String) throws -> String {
+    guard !ciphertext.isEmpty else { return "" }
+    guard let data = Data(base64Encoded: ciphertext) else { throw RouterError("Router returned an invalid encrypted Wi-Fi field.") }
+    let plain = try aesTransform(data, keyText: key, ivText: iv, operation: CCOperation(kCCDecrypt))
+    guard let value = String(data: plain, encoding: .utf8) else { throw RouterError("Router returned a Wi-Fi secret that could not be decoded.") }
+    return value
+  }
+  private func rsaEncryptText(_ value: String) throws -> String {
+    let attributes = [kSecAttrKeyType: kSecAttrKeyTypeRSA, kSecAttrKeyClass: kSecAttrKeyClassPublic] as CFDictionary
+    guard let der = Data(base64Encoded: routerKeyDER),
+          let key = SecKeyCreateWithData(der as CFData, attributes, nil),
+          let encrypted = SecKeyCreateEncryptedData(key, .rsaEncryptionPKCS1, Data(value.utf8) as CFData, nil) else {
+      throw RouterError("Could not encrypt Wi-Fi key material for this router.")
+    }
+    return (encrypted as Data).base64EncodedString()
+  }
   func snapshot() async throws -> Snapshot {
     try await exclusive {
       var s = Snapshot()
@@ -190,6 +270,142 @@ actor ZTERouterService: RouterAPI {
         }
       }
       return s
+    }
+  }
+  private func pskForAP(_ rows: [[String: String]], apID: String) -> [String: String] {
+    rows.first { ($0["_InstID"] ?? "").hasPrefix(apID + ".PSK") } ?? [:]
+  }
+  private func wepsForAP(_ rows: [[String: String]], apID: String) -> [[String: String]] {
+    rows.filter { ($0["_InstID"] ?? "").hasPrefix(apID + ".WEP") }.sorted { ($0["_InstID"] ?? "") < ($1["_InstID"] ?? "") }
+  }
+  private func usesPSK(_ row: [String: String]) -> Bool {
+    ["WPAAuthMode", "11iAuthMode", "WPA3AuthMode"].contains { key in
+      let value = row[key] ?? ""
+      return value.contains("PSK") || value.contains("SAE")
+    }
+  }
+  private func validateSSID(_ ssid: String) throws {
+    guard !ssid.isEmpty, ssid.utf8.count <= 32, ssid.utf8.allSatisfy({ $0 < 128 }) else {
+      throw RouterError("Wi-Fi name must be 1–32 ASCII characters.")
+    }
+  }
+  private func validateWiFiPassword(_ password: String) throws {
+    guard (8...63).contains(password.utf8.count), password.utf8.allSatisfy({ $0 < 128 }) else {
+      throw RouterError("Wi-Fi password must be 8–63 ASCII characters.")
+    }
+  }
+  func setWiFiNetwork(_ id: String, ssid: String, password: String?) async throws {
+    try await validateSSID(ssid)
+    if let password { try validateWiFiPassword(password) }
+    try await exclusive {
+      try await openMenuView("wlanBasic")
+      let xml = try await request("_type=menuData&_tag=wlan_wlansssidconf_lua.lua")
+      let aps = try parseObject(xml, "OBJ_WLANAP_ID")
+      let psks = try parseObject(xml, "OBJ_WLANPSK_ID")
+      let weps = try parseObject(xml, "OBJ_WLANWEPKEY_ID")
+      guard let ap = aps.first(where: { $0["_InstID"] == id }) else {
+        throw RouterError("The selected Wi-Fi network was not returned by the router.")
+      }
+      guard let token = writeToken, !token.isEmpty else {
+        throw RouterError("The router did not provide the Wi-Fi session token. Reconnect and try again.")
+      }
+      let psk = pskForAP(psks, apID: id)
+      let wepRows = wepsForAP(weps, apID: id)
+      let encoded = encodedFields(xml)
+      let isPSK = usesPSK(ap)
+      var currentPassword = psk["KeyPassphrase"] ?? ""
+      if !currentPassword.isEmpty && encoded.contains("KeyPassphrase") {
+        currentPassword = try aesDecrypt(currentPassword, key: token, iv: String(token.reversed()))
+      }
+      let targetPassword = password ?? currentPassword
+      if isPSK { try validateWiFiPassword(targetPassword) }
+      else if password != nil {
+        throw RouterError("This network is not using a WPA/WPA2/WPA3 personal password, so its credential was not changed.")
+      }
+
+      let cryptoKey = try randomDigits(16)
+      let cryptoIV = try randomDigits(16)
+      let encryptedPassword = isPSK ? try aesEncrypt(targetPassword, key: cryptoKey, iv: cryptoIV) : ""
+      var encryptedWEPs: [String] = []
+      for row in wepRows.prefix(4) {
+        var value = row["WEPKey"] ?? ""
+        if !value.isEmpty && encoded.contains("WEPKey") {
+          value = try aesDecrypt(value, key: token, iv: String(token.reversed()))
+        }
+        encryptedWEPs.append(try aesEncrypt(value, key: cryptoKey, iv: cryptoIV))
+      }
+      while encryptedWEPs.count < 4 { encryptedWEPs.append("") }
+
+      var wepIDs = wepRows.prefix(4).enumerated().map { index, row in
+        row["_InstID"] ?? "\(id).WEP\(index + 1)"
+      }
+      while wepIDs.count < 4 { wepIDs.append("\(id).WEP\(wepIDs.count + 1)") }
+      let pskID = psk["_InstID"] ?? "\(id).PSK1"
+      let encryptionType = ap["EncryptionType"] ?? "WPA2-PSK-AES"
+
+      var fields: [(String, String)] = [
+        ("IF_ACTION", "Apply"),
+        ("_InstID", id),
+        ("_WEPCONIG", (ap["BeaconType"] ?? "") == "Basic" ? "Y" : "N"),
+        ("_PSKCONIG", isPSK ? "Y" : "N"),
+        ("BeaconType", ap["BeaconType"] ?? ""),
+        ("WEPAuthMode", ap["WEPAuthMode"] ?? ""),
+        ("WPAAuthMode", ap["WPAAuthMode"] ?? ""),
+        ("11iAuthMode", ap["11iAuthMode"] ?? ""),
+        ("WPAEncryptType", ap["WPAEncryptType"] ?? ""),
+        ("11iEncryptType", ap["11iEncryptType"] ?? ""),
+        ("WPA3AuthMode", ap["WPA3AuthMode"] ?? ""),
+        ("WPA3EncryptType", ap["WPA3EncryptType"] ?? ""),
+        ("_InstID_WEP0", wepIDs[0]),
+        ("_InstID_WEP1", wepIDs[1]),
+        ("_InstID_WEP2", wepIDs[2]),
+        ("_InstID_WEP3", wepIDs[3]),
+        ("_InstID_PSK", pskID),
+        ("MasterAuthServerIp", ap["MasterAuthServerIp"] ?? ""),
+        ("_InstID_GUEST", ap["_InstID_GUEST"] ?? ""),
+        ("_GUEST", ap["_GUEST"] ?? "N"),
+        ("GuestWifi", ap["GuestWifi"] ?? ""),
+        ("Enable", ap["Enable"] ?? "1"),
+        ("ESSID", ssid),
+        ("ESSIDHideEnable", ap["ESSIDHideEnable"] ?? "0"),
+        ("PMFEnable", ap["PMFEnable"] ?? "0"),
+        ("EncryptionType", encryptionType),
+        ("KeyPassphrase", encryptedPassword),
+        ("WEPKeyIndex", ap["WEPKeyIndex"] ?? "1"),
+        ("ShowWEPKey", ""),
+        ("WEPKey00", encryptedWEPs[0]),
+        ("WEPKey01", encryptedWEPs[1]),
+        ("WEPKey02", encryptedWEPs[2]),
+        ("WEPKey03", encryptedWEPs[3]),
+        ("VapIsolationEnable", ap["VapIsolationEnable"] ?? "0"),
+        ("MaxUserNum", ap["MaxUserNum"] ?? "32"),
+        ("Btn_cancel_WLANSSIDConf", ""),
+        ("Btn_apply_WLANSSIDConf", "")
+      ]
+      if !encryptedPassword.isEmpty || encryptedWEPs.contains(where: { !$0.isEmpty }) {
+        fields.append(("encode", try rsaEncryptText("\(cryptoKey)+\(cryptoIV)")))
+      }
+      _ = try await postSigned("wlanBasic", "wlan_wlansssidconf_lua.lua", fields)
+
+      try await openMenuView("wlanBasic")
+      let verifyXML = try await request("_type=menuData&_tag=wlan_wlansssidconf_lua.lua")
+      let verifyAPs = try parseObject(verifyXML, "OBJ_WLANAP_ID")
+      guard let verifiedAP = verifyAPs.first(where: { $0["_InstID"] == id }),
+            verifiedAP["ESSID"] == ssid else {
+        throw RouterError("The router did not confirm the new Wi-Fi name.")
+      }
+      if isPSK {
+        let verifyToken = writeToken ?? ""
+        let verifyPSKs = try parseObject(verifyXML, "OBJ_WLANPSK_ID")
+        let verifyPSK = pskForAP(verifyPSKs, apID: id)
+        var verifiedPassword = verifyPSK["KeyPassphrase"] ?? ""
+        if !verifiedPassword.isEmpty && encodedFields(verifyXML).contains("KeyPassphrase") {
+          verifiedPassword = try aesDecrypt(verifiedPassword, key: verifyToken, iv: String(verifyToken.reversed()))
+        }
+        guard verifiedPassword == targetPassword else {
+          throw RouterError("The router did not confirm the new Wi-Fi password. Check the router settings before retrying.")
+        }
+      }
     }
   }
   private func wifiBand(_ row: [String: String]) -> String {

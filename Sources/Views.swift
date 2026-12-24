@@ -585,6 +585,7 @@ private struct DeviceDetailView: View {
 
 struct WiFiView: View {
   @Environment(AppModel.self) private var model
+  @State private var editingNetwork: WiFiNetwork?
   @State private var pendingBand = ""
   @State private var pendingChannel = ""
   @State private var confirmChannelChange = false
@@ -670,6 +671,9 @@ struct WiFiView: View {
       .task {
         if model.wifi == nil { await model.refreshWiFi() }
       }
+      .sheet(item: $editingNetwork) { network in
+        WiFiNetworkEditor(network: network)
+      }
     }
   }
 
@@ -687,6 +691,11 @@ struct WiFiView: View {
               }
               Spacer()
               Circle().fill(network.enabled == false ? AppPalette.red : AppPalette.green).frame(width: 7, height: 7)
+              Button { editingNetwork = network } label: {
+                Image(systemName: "pencil").font(.caption.weight(.semibold))
+                  .foregroundStyle(AppPalette.cyan).padding(9)
+                  .background(AppPalette.blue.opacity(0.14), in: Circle())
+              }
             }.padding(.vertical, 5)
           }
         } else {
@@ -789,6 +798,81 @@ struct WiFiView: View {
     let candidates = candidateChannels(for: band)
     guard !candidates.isEmpty, model.wifiNeighbors.contains(where: { $0.band == band && $0.channel != nil }) else { return nil }
     return candidates.min { channelScore($0, band: band) < channelScore($1, band: band) }
+  }
+}
+
+struct WiFiNetworkEditor: View {
+  @Environment(AppModel.self) private var model
+  @Environment(\\.dismiss) private var dismiss
+  let network: WiFiNetwork
+  @State private var ssid: String
+  @State private var password = ""
+  @State private var saving = false
+
+  init(network: WiFiNetwork) {
+    self.network = network
+    _ssid = State(initialValue: network.ssid)
+  }
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 12) {
+              Eyebrow(title: "WIRELESS NETWORK")
+              Text(network.band).font(.caption.weight(.semibold)).foregroundStyle(AppPalette.cyan)
+              VStack(alignment: .leading, spacing: 6) {
+                Text("Network name").font(.caption.weight(.semibold)).foregroundStyle(AppPalette.muted)
+                TextField("SSID", text: $ssid)
+                  .textInputAutocapitalization(.never)
+                  .autocorrectionDisabled()
+                  .padding(13).background(AppPalette.background, in: RoundedRectangle(cornerRadius: 12))
+              }
+              VStack(alignment: .leading, spacing: 6) {
+                Text("New Wi-Fi password").font(.caption.weight(.semibold)).foregroundStyle(AppPalette.muted)
+                SecureField("Leave blank to keep current password", text: $password)
+                  .textInputAutocapitalization(.never)
+                  .autocorrectionDisabled()
+                  .padding(13).background(AppPalette.background, in: RoundedRectangle(cornerRadius: 12))
+              }
+              Text("SSID: 1–32 ASCII characters. Password: 8–63 ASCII characters. A blank password field keeps the current password.")
+                .font(.caption2).foregroundStyle(AppPalette.muted)
+            }
+          }
+          PremiumPanel {
+            Label("Changing the password may disconnect this iPhone and other devices. Reconnect using the new password after saving.", systemImage: "exclamationmark.triangle.fill")
+              .font(.caption).foregroundStyle(AppPalette.orange)
+          }
+          if let error = model.wifiError {
+            Text(error).font(.caption).foregroundStyle(AppPalette.red)
+          }
+          Button {
+            saving = true
+            Task {
+              await model.applyWiFiNetwork(network.id, ssid: ssid, password: password.isEmpty ? nil : password)
+              saving = false
+              if model.wifiError == nil { dismiss() }
+            }
+          } label: {
+            HStack {
+              if saving { ProgressView().tint(.white) }
+              Text(saving ? "Saving Wi-Fi settings…" : "Save Wi-Fi settings")
+              Spacer()
+              Image(systemName: "checkmark")
+            }
+            .font(.headline).foregroundStyle(.white).padding(15)
+            .background(AppPalette.blue, in: RoundedRectangle(cornerRadius: 14))
+          }
+          .disabled(saving || ssid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }.padding(18)
+      }
+      .background(AppPalette.background.ignoresSafeArea())
+      .navigationTitle("Edit Wi-Fi")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+    }
+    .preferredColorScheme(.dark)
   }
 }
 

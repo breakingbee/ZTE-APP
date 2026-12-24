@@ -89,6 +89,7 @@ protocol RouterAPI: Sendable {
   func scanWiFiNeighbors() async throws -> [WiFiNeighbor]
   func qosStatus() async throws -> QoSStatus
   func setDeviceSpeedLimits(_ mac: String, downloadMbps: Double?, uploadMbps: Double?) async throws
+  func setWiFiNetwork(_ id: String, ssid: String, password: String?) async throws
   func setWiFiChannel(_ band: String, _ channel: String) async throws
   func setBlocked(_ mac: String, _ blocked: Bool, recipe: BlockRecipe) async throws
   func reboot() async throws
@@ -128,14 +129,19 @@ actor MockRouter: RouterAPI {
         WiFiRadio(id: "radio-24", band: "2.4 GHz", enabled: true, channel: demoChannel24, channelWidth: "20 MHz", standard: "802.11n/ax", availableChannels: [1, 6, 11]),
         WiFiRadio(id: "radio-5", band: "5 GHz", enabled: true, channel: demoChannel5, channelWidth: "80 MHz", standard: "802.11ac/ax", availableChannels: [36, 40, 44, 48, 149, 153, 157, 161])
       ],
-      networks: [
-        WiFiNetwork(id: "ssid-1", ssid: "ExampleNet_2G", band: "2.4 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2),
-        WiFiNetwork(id: "ssid-2", ssid: "ExampleNet_5G", band: "5 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2)
-      ]
+      networks: demoNetworks
     )
   }
+  var demoNetworks: [WiFiNetwork] = [
+    WiFiNetwork(id: "ssid-1", ssid: "ExampleNet_2G", band: "2.4 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2),
+    WiFiNetwork(id: "ssid-2", ssid: "ExampleNet_5G", band: "5 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2)
+  ]
   var demoChannel24 = "6"
   var demoChannel5 = "36"
+  func setWiFiNetwork(_ id: String, ssid: String, password: String?) async throws {
+    guard let index = demoNetworks.firstIndex(where: { $0.id == id }) else { throw RouterError("Wi-Fi network not found in demo data.") }
+    demoNetworks[index].ssid = ssid
+  }
   func setWiFiChannel(_ band: String, _ channel: String) async throws {
     if band == "2.4 GHz" { demoChannel24 = channel }
     else { demoChannel5 = channel }
