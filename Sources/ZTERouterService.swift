@@ -292,6 +292,8 @@ actor ZTERouterService: RouterAPI {
   func qosStatus() async throws -> QoSStatus {
     try await exclusive {
       var result = QoSStatus()
+      var policerRows: [[String: String]] = []
+      var classifierRows: [[String: String]] = []
       func makeRules(_ rows: [[String: String]], _ kind: String) -> [QoSRule] {
         rows.enumerated().map { index, row in
           let name = row["Alias"] ?? row["Name"] ?? "\(kind) \(index + 1)"
@@ -301,20 +303,185 @@ actor ZTERouterService: RouterAPI {
           case "Queue":
             details = [row["SchedulerAlgorithm"], row["QueueInterface"], row["Weight"].map { "Weight \($0)" }, row["ShapingRate"].map { "Shaping \($0)" }].compactMap { $0 }.joined(separator: " · ")
           case "Policer":
-            details = [row["CommittedRate"].map { "Committed \($0)" }, row["PeakRate"].map { "Peak \($0)" }, row["MeterType"]].compactMap { $0 }.joined(separator: " · ")
+            details = [row["CommittedRate"].map { "Committed \($0) bps" }, row["MeterType"]].compactMap { $0 }.joined(separator: " · ")
           default:
-            details = [row["Interface"], row["ShapingRate"].map { "Rate \($0)" }].compactMap { $0 }.joined(separator: " · ")
+            details = [row["Interface"], row["ShapingRate"].map { "Rate \($0) bps" }].compactMap { $0 }.joined(separator: " · ")
           }
           return QoSRule(id: row["_InstID"] ?? "\(kind)-\(index)", kind: kind, name: name, enabled: enabled, details: details.isEmpty ? "Router-defined settings" : details)
         }
       }
       do { result.queues = makeRules(try await page("qosQueue", "qos_queue_lua.lua"), "Queue") }
       catch { result.unavailable.append("Queues: \(error.localizedDescription)") }
-      do { result.policers = makeRules(try await page("qosSpeed", "qos_speed_lua.lua"), "Policer") }
-      catch { result.unavailable.append("Policers: \(error.localizedDescription)") }
+      do {
+        policerRows = try await page("qosSpeed", "qos_speed_lua.lua")
+        result.policers = makeRules(policerRows, "Policer")
+      } catch { result.unavailable.append("Policers: \(error.localizedDescription)") }
       do { result.shapers = makeRules(try await page("qosShaper", "qos_shaper_lua.lua"), "Shaper") }
       catch { result.unavailable.append("Shapers: \(error.localizedDescription)") }
+      do {
+        classifierRows = try await page("qosType", "qos_type_lua.lua")
+        var limits: [String: DeviceSpeedLimit] = [:]
+        for rule in classifierRows {
+          let alias = rule["Alias"] ?? ""
+          guard alias.hasPrefix("ZTEMonitor_") else { continue }
+          let direction: String
+          if alias.hasSuffix("_UP") { direction = "UP" }
+          else if alias.hasSuffix("_DOWN") { direction = "DOWN" }
+          else { continue }
+          let rawMAC = direction == "UP" ? (rule["MACSrc"] ?? "") : (rule["MACDest"] ?? "")
+          let mac = normalizedMAC(rawMAC)
+          guard !mac.isEmpty, mac != "00:00:00:00:00:00",
+                let policerID = rule["PolicerQueue"],
+                let policer = policerRows.first(where: { $0["_InstID"] == policerID }),
+                let rate = Double(policer["CommittedRate"] ?? "") else { continue }
+          var limit = limits[mac] ?? DeviceSpeedLimit(mac: mac, downloadMbps: nil, uploadMbps: nil)
+          if direction == "UP" { limit.uploadMbps = rate / 1_000_000 }
+          else { limit.downloadMbps = rate / 1_000_000 }
+          limits[mac] = limit
+        }
+        result.deviceLimits = limits.values.sorted { $0.mac < $1.mac }
+      } catch { result.unavailable.append("Per-device QoS rules: \(error.localizedDescription)") }
       return result
+    }
+  }
+  private func qosRateBps(_ mbps: Double) throws -> String {
+    guard mbps.isFinite, mbps >= 0.008192, mbps <= 100 else {
+      throw RouterError("Speed limit must be between 0.008192 and 100 Mbps.")
+    }
+    return String(Int((mbps * 1_000_000).rounded()))
+  }
+  private func qosAlias(_ mac: String, _ direction: String) -> String {
+    "ZTEMonitor_\(mac.replacingOccurrences(of: ":", with: ""))_\(direction)"
+  }
+  private func deleteQoSRecord(_ view: String, _ tag: String, _ row: [String: String]) async throws {
+    guard let instance = row["_InstID"], !instance.isEmpty else {
+      throw RouterError("A QoS rule is missing its router instance ID; it cannot be safely removed.")
+    }
+    var fields: [(String, String)] = [("IF_ACTION", "Delete"), ("_InstID", instance)]
+    if let alias = row["Alias"], !alias.isEmpty { fields.append(("Alias", alias)) }
+    _ = try await postSigned(view, tag, fields)
+  }
+  private func upsertQoSPolicer(alias: String, rateBps: String, rows: [[String: String]]) async throws -> (id: String, created: Bool) {
+    let existing = rows.first { $0["Alias"] == alias }
+    let id = existing?["_InstID"] ?? "-1"
+    let fields: [(String, String)] = [
+      ("IF_ACTION", "Apply"),
+      ("_InstID", id),
+      ("Enable", "1"),
+      ("Alias", alias),
+      ("MeterType", "SimpleTokenBucket"),
+      ("CommittedRate", rateBps),
+      ("CommittedBurstSize", existing?["CommittedBurstSize"] ?? "1500"),
+      ("ExcessBurstSize", existing?["ExcessBurstSize"] ?? "1500"),
+      ("PeakRate", existing?["PeakRate"] ?? rateBps),
+      ("PeakBurstSize", existing?["PeakBurstSize"] ?? "1500"),
+      ("ConformingAction", existing?["ConformingAction"] ?? "Null"),
+      ("PartialConformingAction", existing?["PartialConformingAction"] ?? "Null"),
+      ("NonConformingAction", existing?["NonConformingAction"] ?? "Drop")
+    ]
+    _ = try await postSigned("qosSpeed", "qos_speed_lua.lua", fields)
+    let refreshed = try await page("qosSpeed", "qos_speed_lua.lua")
+    guard let saved = refreshed.first(where: { $0["Alias"] == alias }),
+          let savedID = saved["_InstID"], !savedID.isEmpty,
+          saved["CommittedRate"] == rateBps else {
+      throw RouterError("The router did not confirm the QoS policer rate.")
+    }
+    return (savedID, existing == nil)
+  }
+  private func upsertQoSClassifier(mac: String, direction: String, policerID: String, rows: [[String: String]]) async throws {
+    let alias = qosAlias(mac, direction)
+    let existing = rows.first { $0["Alias"] == alias }
+    let instance = existing?["_InstID"] ?? "-1"
+    let zeroMAC = "00:00:00:00:00:00"
+    let sourceMAC = direction == "UP" ? mac : zeroMAC
+    let destinationMAC = direction == "DOWN" ? mac : zeroMAC
+    let fields: [(String, String)] = [
+      ("IF_ACTION", "Apply"),
+      ("_InstID", instance),
+      ("Enable", "1"),
+      ("Alias", alias),
+      ("Order", existing?["Order"] ?? ""),
+      ("AllInterface", "1"),
+      ("DevIn", "LAN"),
+      ("MACSrc", sourceMAC),
+      ("MACDest", destinationMAC),
+      ("VlanPrio", "-1"),
+      ("VlanID", ""),
+      ("L2Protocol", "IP"),
+      ("IPSrc", ""),
+      ("IPSrcMask", ""),
+      ("IPDest", ""),
+      ("IPDestMask", ""),
+      ("L3ProtocolList", ""),
+      ("DSCPCheck", "-1"),
+      ("SrcPort", "-1"),
+      ("SrcPortMax", "-1"),
+      ("DestPort", "-1"),
+      ("DestPortMax", "-1"),
+      ("TcpAck", "0"),
+      ("VlanPrioMark", "-1"),
+      ("DscpMark", "-1"),
+      ("PolicerQueue", policerID),
+      ("TrafficClass", "1")
+    ]
+    _ = try await postSigned("qosType", "qos_type_lua.lua", fields)
+    let refreshed = try await page("qosType", "qos_type_lua.lua")
+    guard let saved = refreshed.first(where: { $0["Alias"] == alias }),
+          saved["PolicerQueue"] == policerID,
+          saved["Enable"] == "1" else {
+      throw RouterError("The router did not confirm the device QoS classifier.")
+    }
+  }
+  private func configureQoSDirection(mac: String, direction: String, rateMbps: Double?, classifierRows: [[String: String]], policerRows: [[String: String]]) async throws {
+    let ruleAlias = qosAlias(mac, direction)
+    let profileAlias = ruleAlias + "_POLICER"
+    let existingRule = classifierRows.first { $0["Alias"] == ruleAlias }
+    let existingProfile = policerRows.first { $0["Alias"] == profileAlias }
+
+    guard let rateMbps else {
+      if let existingRule { try await deleteQoSRecord("qosType", "qos_type_lua.lua", existingRule) }
+      if let existingProfile {
+        let profileID = existingProfile["_InstID"] ?? ""
+        let remainingRules = try await page("qosType", "qos_type_lua.lua")
+        let stillUsed = remainingRules.contains { $0["PolicerQueue"] == profileID }
+        if !stillUsed { try await deleteQoSRecord("qosSpeed", "qos_speed_lua.lua", existingProfile) }
+      }
+      return
+    }
+
+    let rate = try qosRateBps(rateMbps)
+    let policer = try await upsertQoSPolicer(alias: profileAlias, rateBps: rate, rows: try await page("qosSpeed", "qos_speed_lua.lua"))
+    do {
+      let classifiers = try await page("qosType", "qos_type_lua.lua")
+      try await upsertQoSClassifier(mac: mac, direction: direction, policerID: policer.id, rows: classifiers)
+    } catch {
+      if policer.created {
+        if let created = try? await page("qosSpeed", "qos_speed_lua.lua").first(where: { $0["Alias"] == profileAlias }) {
+          try? await deleteQoSRecord("qosSpeed", "qos_speed_lua.lua", created)
+        }
+      }
+      throw error
+    }
+  }
+  func setDeviceSpeedLimits(_ mac: String, downloadMbps: Double?, uploadMbps: Double?) async throws {
+    let target = normalizedMAC(mac)
+    guard !target.isEmpty, target != "00:00:00:00:00:00" else { throw RouterError("Invalid device MAC address.") }
+    try await exclusive {
+      let policers = try await page("qosSpeed", "qos_speed_lua.lua")
+      let classifiers = try await page("qosType", "qos_type_lua.lua")
+      // Reject rates before writing any object.
+      if let downloadMbps { _ = try qosRateBps(downloadMbps) }
+      if let uploadMbps { _ = try qosRateBps(uploadMbps) }
+      try await configureQoSDirection(mac: target, direction: "DOWN", rateMbps: downloadMbps, classifierRows: classifiers, policerRows: policers)
+      let refreshedPolicers = try await page("qosSpeed", "qos_speed_lua.lua")
+      let refreshedClassifiers = try await page("qosType", "qos_type_lua.lua")
+      try await configureQoSDirection(mac: target, direction: "UP", rateMbps: uploadMbps, classifierRows: refreshedClassifiers, policerRows: refreshedPolicers)
+      let final = try await qosStatus()
+      let saved = final.deviceLimits.first { $0.mac == target }
+      guard (downloadMbps == nil ? saved?.downloadMbps == nil : abs((saved?.downloadMbps ?? -1) - (downloadMbps ?? 0)) < 0.00001),
+            (uploadMbps == nil ? saved?.uploadMbps == nil : abs((saved?.uploadMbps ?? -1) - (uploadMbps ?? 0)) < 0.00001) else {
+        throw RouterError("The router did not confirm both per-device speed limits. Review QoS settings before retrying.")
+      }
     }
   }
   func setWiFiChannel(_ band: String, _ channel: String) async throws {

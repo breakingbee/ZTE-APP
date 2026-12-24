@@ -37,12 +37,19 @@ struct QoSRule: Identifiable, Hashable, Sendable {
   var enabled: Bool?
   var details: String
 }
+struct DeviceSpeedLimit: Identifiable, Hashable, Sendable {
+  var mac: String
+  var downloadMbps: Double?
+  var uploadMbps: Double?
+  var id: String { mac }
+}
 struct QoSStatus: Hashable, Sendable {
   var queues: [QoSRule] = []
   var policers: [QoSRule] = []
   var shapers: [QoSRule] = []
+  var deviceLimits: [DeviceSpeedLimit] = []
   var unavailable: [String] = []
-  var isAvailable: Bool { !queues.isEmpty || !policers.isEmpty || !shapers.isEmpty }
+  var isAvailable: Bool { !queues.isEmpty || !policers.isEmpty || !shapers.isEmpty || !deviceLimits.isEmpty }
 }
 struct WiFiRadio: Identifiable, Hashable, Sendable {
   let id: String
@@ -81,6 +88,7 @@ protocol RouterAPI: Sendable {
   func wifiConfiguration() async throws -> WiFiConfiguration
   func scanWiFiNeighbors() async throws -> [WiFiNeighbor]
   func qosStatus() async throws -> QoSStatus
+  func setDeviceSpeedLimits(_ mac: String, downloadMbps: Double?, uploadMbps: Double?) async throws
   func setWiFiChannel(_ band: String, _ channel: String) async throws
   func setBlocked(_ mac: String, _ blocked: Bool, recipe: BlockRecipe) async throws
   func reboot() async throws
@@ -144,8 +152,15 @@ actor MockRouter: RouterAPI {
     QoSStatus(
       queues: [QoSRule(id: "queue-1", kind: "Queue", name: "Default WAN queue", enabled: true, details: "WFQ · WAN · Weight 1")],
       policers: [QoSRule(id: "policer-1", kind: "Policer", name: "Default traffic policer", enabled: true, details: "Committed / peak rate configured by router")],
-      shapers: [QoSRule(id: "shaper-1", kind: "Shaper", name: "WAN traffic shaper", enabled: true, details: "Router-managed shaping")]
+      shapers: [QoSRule(id: "shaper-1", kind: "Shaper", name: "WAN traffic shaper", enabled: true, details: "Router-managed shaping")],
+      deviceLimits: Array(demoLimits.values)
     )
+  }
+  var demoLimits: [String: DeviceSpeedLimit] = [:]
+  func setDeviceSpeedLimits(_ mac: String, downloadMbps: Double?, uploadMbps: Double?) async throws {
+    let key = mac.uppercased()
+    if downloadMbps == nil && uploadMbps == nil { demoLimits.removeValue(forKey: key) }
+    else { demoLimits[key] = DeviceSpeedLimit(mac: key, downloadMbps: downloadMbps, uploadMbps: uploadMbps) }
   }
   func setBlocked(_ mac: String, _ on: Bool, recipe: BlockRecipe) async throws { if on { blocked.insert(mac) } else { blocked.remove(mac) } }
   func reboot() async throws { ticks = 0 }

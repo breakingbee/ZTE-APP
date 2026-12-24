@@ -447,6 +447,9 @@ private struct DeviceDetailView: View {
   @Environment(\.dismiss) private var dismiss
   let device: Device
   @State private var nickname = ""
+  @State private var downloadCap = ""
+  @State private var uploadCap = ""
+  @State private var applyingCaps = false
 
   private var isBlocked: Bool { model.blocked.contains { $0.mac == device.mac } }
 
@@ -482,6 +485,37 @@ private struct DeviceDetailView: View {
             }.foregroundStyle(.white)
           }
           PremiumPanel {
+            VStack(alignment: .leading, spacing: 12) {
+              Eyebrow(title: "DEVICE SPEED LIMITS")
+              Text("Set independent upload and download caps. Leave a field empty to remove that direction's cap.")
+                .font(.caption).foregroundStyle(AppPalette.muted)
+              HStack(spacing: 10) {
+                limitField("Download Mbps", text: $downloadCap)
+                limitField("Upload Mbps", text: $uploadCap)
+              }
+              Text("The F6600P QoS policer supports 0.008192–100 Mbps. This creates MAC-based upload/download classifier rules.")
+                .font(.caption2).foregroundStyle(AppPalette.muted)
+              Button {
+                applyingCaps = true
+                let down = downloadCap.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Double(downloadCap.replacingOccurrences(of: ",", with: "."))
+                let up = uploadCap.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : Double(uploadCap.replacingOccurrences(of: ",", with: "."))
+                Task {
+                  await model.applyDeviceSpeedLimits(device, downloadMbps: down, uploadMbps: up)
+                  applyingCaps = false
+                }
+              } label: {
+                HStack {
+                  if applyingCaps { ProgressView().tint(.white) }
+                  Text(applyingCaps ? "Applying QoS limits…" : "Apply speed limits")
+                  Spacer()
+                  Image(systemName: "gauge.with.dots.needle.67percent")
+                }
+                .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .padding(13).background(AppPalette.blue, in: RoundedRectangle(cornerRadius: 13))
+              }.disabled(applyingCaps || (!downloadCap.isEmpty && Double(downloadCap.replacingOccurrences(of: ",", with: ".")) == nil) || (!uploadCap.isEmpty && Double(uploadCap.replacingOccurrences(of: ",", with: ".")) == nil))
+            }
+          }
+          PremiumPanel {
             VStack(alignment: .leading, spacing: 10) {
               Eyebrow(title: "PERSONALIZE")
               TextField("Device name", text: $nickname)
@@ -505,9 +539,34 @@ private struct DeviceDetailView: View {
       .navigationTitle("Device")
       .navigationBarTitleDisplayMode(.inline)
       .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
-      .onAppear { nickname = model.nicknames[device.mac] ?? device.name }
+      .onAppear {
+        nickname = model.nicknames[device.mac] ?? device.name
+        if let limit = model.qos.deviceLimits.first(where: { $0.mac == device.mac }) {
+          downloadCap = limit.downloadMbps.map { String(format: "%.3f", $0) } ?? ""
+          uploadCap = limit.uploadMbps.map { String(format: "%.3f", $0) } ?? ""
+        }
+      }
+      .task {
+        await model.refreshQoS()
+        if let limit = model.qos.deviceLimits.first(where: { $0.mac == device.mac }) {
+          if downloadCap.isEmpty { downloadCap = limit.downloadMbps.map { String(format: "%.3f", $0) } ?? "" }
+          if uploadCap.isEmpty { uploadCap = limit.uploadMbps.map { String(format: "%.3f", $0) } ?? "" }
+        }
+      }
     }
     .preferredColorScheme(.dark)
+  }
+
+  private func limitField(_ title: String, text: Binding<String>) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(title).font(.caption.weight(.semibold)).foregroundStyle(AppPalette.muted)
+      TextField("No cap", text: text)
+        .keyboardType(.decimalPad)
+        .textInputAutocapitalization(.never)
+        .padding(12)
+        .background(AppPalette.background, in: RoundedRectangle(cornerRadius: 12))
+        .foregroundStyle(.white)
+    }.frame(maxWidth: .infinity, alignment: .leading)
   }
 
   private func deviceValue(_ title: String, value: String, icon: String) -> some View {
@@ -775,10 +834,25 @@ struct QoSView: View {
           ruleSection("Policers", subtitle: "Committed and peak rates", icon: "gauge.with.dots.needle.67percent", rules: model.qos.policers)
           ruleSection("Traffic shapers", subtitle: "Interface rate shaping", icon: "speedometer", rules: model.qos.shapers)
           PremiumPanel {
-            VStack(alignment: .leading, spacing: 8) {
-              Label("Per-device speed limits", systemImage: "person.crop.square").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-              Text("A true per-device cap needs a QoS classifier linked to that device's MAC or IP. The currently documented F6600P QoS objects expose queues, policers and shapers, but do not yet establish that device-to-rule mapping. The app will not pretend a WAN-wide limit is a device limit.")
+            VStack(alignment: .leading, spacing: 10) {
+              Label("Per-device policies", systemImage: "person.crop.square").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+              Text("Set independent upload and download limits from each device's details page. The app uses MAC-based QoS classifications and policers, then reads the router configuration back.")
                 .font(.caption).foregroundStyle(AppPalette.muted)
+              if model.qos.deviceLimits.isEmpty {
+                Text("No ZTEMonitor device limits are currently configured.")
+                  .font(.caption2).foregroundStyle(AppPalette.muted)
+              } else {
+                ForEach(model.qos.deviceLimits) { limit in
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text(limit.mac).font(.caption.monospaced().weight(.semibold)).foregroundStyle(.white)
+                    HStack {
+                      Text("↓ \(limit.downloadMbps.map { String(format: "%.2f Mbps", $0) } ?? "Uncapped")")
+                      Spacer()
+                      Text("↑ \(limit.uploadMbps.map { String(format: "%.2f Mbps", $0) } ?? "Uncapped")")
+                    }.font(.caption2).foregroundStyle(AppPalette.cyan)
+                  }.padding(.vertical, 4)
+                }
+              }
             }
           }
           if !model.qos.unavailable.isEmpty {

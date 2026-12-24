@@ -71,6 +71,17 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
       qosError = nil
     } catch { qosError = error.localizedDescription }
   }
+  func applyDeviceSpeedLimits(_ device: Device, downloadMbps: Double?, uploadMbps: Double?) async {
+    guard let router else { return }
+    do {
+      try await router.setDeviceSpeedLimits(device.mac, downloadMbps: downloadMbps, uploadMbps: uploadMbps)
+      await refreshQoS()
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+    } catch {
+      self.error = error.localizedDescription
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
+  }
   func applyWiFiChannel(_ band: String, _ channel: String) async {
     guard let router, !channelChanging else { return }
     channelChanging = true
