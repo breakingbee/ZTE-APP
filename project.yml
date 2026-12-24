@@ -9,6 +9,7 @@ targets:
       path: Info.plist
       properties:
         UILaunchScreen: {}
+        UIBackgroundModes: [audio]
         NSLocalNetworkUsageDescription: Connects to your ZTE router to show traffic, devices and fiber health.
         NSAppTransportSecurity: {NSAllowsLocalNetworking: true}
     settings:

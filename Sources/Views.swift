@@ -1156,6 +1156,13 @@ struct SettingsView: View {
                 }
               }.tint(AppPalette.cyan)
               Divider().overlay(.white.opacity(0.08))
+              Toggle(isOn: $model.backgroundAlerts) {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text("Background alerts").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                  Text("Keeps checking with the app in the background. Uses more battery.").font(.caption2).foregroundStyle(AppPalette.muted)
+                }
+              }.tint(AppPalette.cyan)
+              Divider().overlay(.white.opacity(0.08))
               Toggle(isOn: Binding(
                 get: { model.fiberAlertsEnabled },
                 set: { enabled in Task { await model.setFiberAlertsEnabled(enabled) } }
@@ -1165,7 +1172,7 @@ struct SettingsView: View {
                   Text("Notify on loss of signal or critical optical receive power").font(.caption2).foregroundStyle(AppPalette.muted)
                 }
               }.tint(AppPalette.cyan)
-              Text("Alerts are checked while live monitoring is running. iOS suspends router polling when the app is in the background or closed, so these are not guaranteed in that state.")
+              Text("Alerts are checked while live monitoring is running. In the background this needs Background alerts, and they stop if you swipe the app closed.")
                 .font(.caption2).foregroundStyle(AppPalette.muted)
               if let message = model.fiberAlertsPermissionMessage {
                 Label(message, systemImage: "bell.slash.fill").font(.caption2).foregroundStyle(AppPalette.orange)

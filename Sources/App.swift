@@ -23,6 +23,7 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var channelChanging = false
   var channelError: String?
   var paused = false
+  var backgroundAlerts = UserDefaults.standard.bool(forKey: "backgroundAlerts") { didSet { UserDefaults.standard.set(backgroundAlerts, forKey: "backgroundAlerts") } }
   var demo = false
   var gaming = false
   var blocked: [Device] = []
@@ -369,8 +370,11 @@ private struct DeferredTab<Content: View>: View {
       .environment(model)
       .preferredColorScheme(.dark)
       // Restarts on resume; cancels (and logs out) in background or when paused.
-      .task(id: "\(model.router != nil)\(phase == .background)\(model.paused)") {
-        if phase != .background && !model.paused { await model.poll() }
+      .task(id: "\(model.router != nil)\(phase == .background && !model.backgroundAlerts)\(model.paused)") {
+        if (phase != .background || model.backgroundAlerts) && !model.paused { await model.poll() }
+      }
+      .onChange(of: model.backgroundAlerts && model.router != nil && !model.paused, initial: true) { _, on in
+        BackgroundKeeper.shared.set(on)
       }
     }
   }
