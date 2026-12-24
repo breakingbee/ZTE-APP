@@ -1045,6 +1045,86 @@ struct FiberHealthView: View {
   }
 }
 
+struct DiagnosticsView: View {
+  @State private var entries = DiagnosticsStore.shared.recentText(maxLines: 120)
+  @State private var confirmClear = false
+
+  var body: some View {
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          Eyebrow(title: "TROUBLESHOOTING")
+          Text("Diagnostics").font(.system(size: 31, weight: .bold, design: .rounded)).foregroundStyle(.white)
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 12) {
+              Label("Router request log", systemImage: "doc.text.magnifyingglass")
+                .font(.headline).foregroundStyle(.white)
+              Text("Records login/session events, router endpoint names, HTTP status, response sizes, QoS write steps and read-back results. Request bodies and raw router replies are not stored.")
+                .font(.caption).foregroundStyle(AppPalette.muted)
+              HStack(spacing: 10) {
+                ShareLink(
+                  item: DiagnosticsStore.shared.logFileURL,
+                  subject: Text("ZTE Monitor diagnostic log"),
+                  message: Text("Sanitized app and router troubleshooting log.")
+                ) {
+                  Label("Share log", systemImage: "square.and.arrow.up")
+                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(12)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(AppPalette.blue)
+                Button {
+                  reload()
+                } label: {
+                  Image(systemName: "arrow.clockwise")
+                    .font(.headline).frame(width: 44, height: 44)
+                }
+                .buttonStyle(.bordered)
+                .tint(AppPalette.cyan)
+              }
+              Button(role: .destructive) { confirmClear = true } label: {
+                Label("Clear diagnostic log", systemImage: "trash")
+                  .font(.caption.weight(.semibold))
+              }
+              .confirmationDialog("Clear the diagnostic log?", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("Clear log", role: .destructive) {
+                  DiagnosticsStore.shared.clear()
+                  reload()
+                }
+                Button("Cancel", role: .cancel) {}
+              }
+            }
+          }
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 10) {
+              HStack {
+                Text("Recent events").font(.headline).foregroundStyle(.white)
+                Spacer()
+                Text("LATEST 120").font(.system(size: 9, weight: .bold)).tracking(0.8).foregroundStyle(AppPalette.muted)
+              }
+              Text(entries.isEmpty ? "No events recorded yet." : entries)
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(AppPalette.muted)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(AppPalette.background, in: RoundedRectangle(cornerRadius: 12))
+            }
+          }
+          Text("The log stays on this iPhone. Use Share log, then attach the .txt file to a GitHub issue or send it here. There is no automatic upload of your router data.")
+            .font(.caption2).foregroundStyle(AppPalette.muted)
+        }.padding(18)
+      }
+      .background(AppPalette.background.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+    }
+    .onAppear { reload() }
+  }
+
+  private func reload() {
+    entries = DiagnosticsStore.shared.recentText(maxLines: 120)
+  }
+}
+
 struct SettingsView: View {
   @Environment(AppModel.self) private var model
   @State private var confirmReboot = false
@@ -1069,6 +1149,12 @@ struct SettingsView: View {
                 FiberHealthView()
               } label: {
                 Label("Fiber and router diagnostics", systemImage: "waveform.path.ecg").foregroundStyle(.white)
+              }
+              Divider().overlay(.white.opacity(0.08))
+              NavigationLink {
+                DiagnosticsView()
+              } label: {
+                Label("Diagnostics and request logs", systemImage: "doc.text.magnifyingglass").foregroundStyle(.white)
               }
             }
           }
