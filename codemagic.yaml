@@ -12,6 +12,8 @@ workflows:
           xcodebuild -project ZTEMonitor.xcodeproj -scheme ZTEMonitor -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/ZTEMonitor.app Payload/
+          chmod +x Payload/ZTEMonitor.app/ZTEMonitor
+          codesign --force --sign - Payload/ZTEMonitor.app
           zip -qr ZTEMonitor.ipa Payload
     artifacts:
       - ZTEMonitor.ipa
