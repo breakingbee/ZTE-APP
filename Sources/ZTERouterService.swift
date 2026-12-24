@@ -19,7 +19,11 @@ actor ZTERouterService: RouterAPI {
   init(_ c: Credentials) {
     creds = c
     let cfg = URLSessionConfiguration.ephemeral   // private HTTPCookieStorage
-    cfg.timeoutIntervalForRequest = 8
+    // Local Network permission can temporarily make the route unavailable while
+    // iOS presents the consent alert. Keep the request alive until the user decides.
+    cfg.waitsForConnectivity = true
+    cfg.timeoutIntervalForRequest = 30
+    cfg.timeoutIntervalForResource = 90
     session = URLSession(configuration: cfg, delegate: TrustRouter(URL(string: c.host)?.host), delegateQueue: nil)
   }
   private func request(_ query: String, body: String? = nil, check: Bool = false) async throws -> String {
