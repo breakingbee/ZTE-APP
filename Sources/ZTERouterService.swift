@@ -231,6 +231,11 @@ actor ZTERouterService: RouterAPI {
     }
   }
   private func parseObject(_ xml: String, _ objectName: String) throws -> [[String: String]] {
+    // Some firmware returns a session-expiry XML envelope before the requested object.
+    // Route it through parse() so the shared one-time relogin path can recover.
+    if xml.contains("SessionTimeout</IF_ERRORSTR>") {
+      _ = try parse(xml, context: objectName)
+    }
     let tag = NSRegularExpression.escapedPattern(for: objectName)
     guard let payload = matches("<\\(tag)>(.*?)</\\(tag)>", xml).first?.first else {
       DiagnosticsStore.shared.log("WARN", "PARSER", "Router response did not contain expected object \(objectName); responseBytes=\(xml.utf8.count).")
