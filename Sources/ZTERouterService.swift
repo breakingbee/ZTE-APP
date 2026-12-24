@@ -56,7 +56,7 @@ actor ZTERouterService: RouterAPI {
     r.setValue(creds.host + "/", forHTTPHeaderField: "Referer")
     r.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
     let method = body == nil ? "GET" : "POST"
-    let pollingTags = ["optical_info_lua.lua", "devmgr_statusmgr_lua.lua", "status_lan_info_lua.lua", "wlan_wlanstatus_lua.lua", "wlan_client_stat_lua.lua", "accessdev_landevs_lua.lua"]
+    let pollingTags = ["menuView/ponopticalinfo", "menuView/statusMgr", "menuView/localNetStatus", "optical_info_lua.lua", "devmgr_statusmgr_lua.lua", "status_lan_info_lua.lua", "wlan_wlanstatus_lua.lua", "wlan_client_stat_lua.lua", "accessdev_landevs_lua.lua"]
     let isPollingRequest = pollingTags.contains { endpoint.contains($0) }
     if let body {
       r.httpMethod = "POST"; r.httpBody = Data(body.utf8)
@@ -202,7 +202,10 @@ actor ZTERouterService: RouterAPI {
     let body = all.map { "\(formEncode($0.0))=\(formEncode($0.1))" }.joined(separator: "&")
     let response = try await request("_type=menuData&_tag=\(tag)", body: body, check: true)
     guard response.contains("<IF_ERRORSTR>SUCC</IF_ERRORSTR>") || response.contains("<IF_ERRORTYPE>SUCC</IF_ERRORTYPE>") else {
-      DiagnosticsStore.shared.log("ERROR", "WRITE", "Router write \(view)/\(tag) returned no SUCC marker; responseBytes=\(response.utf8.count).")
+      let errorText = matches("<IF_ERRORSTR>(.*?)</IF_ERRORSTR>", response).first?.first
+        ?? matches("<IF_ERRORTYPE>(.*?)</IF_ERRORTYPE>", response).first?.first
+        ?? "No router error field returned"
+      DiagnosticsStore.shared.log("ERROR", "WRITE", "Router write \(view)/\(tag) was rejected; routerError=\(errorText.prefix(180)); responseBytes=\(response.utf8.count).")
       throw RouterError("Router rejected the change. No success response was returned.")
     }
     DiagnosticsStore.shared.log("INFO", "WRITE", "Router accepted signed write \(view)/\(tag).")
