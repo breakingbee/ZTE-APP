@@ -21,6 +21,15 @@ final class DiagnosticsStore: @unchecked Sendable {
       FileManager.default.createFile(atPath: logURL.path, contents: nil)
     }
     try? (directory as NSURL).setResourceValue(true, forKey: .isExcludedFromBackupKey)
+    let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
+    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
+    log("INFO", "APP", "Diagnostics initialized; app=\(version) (\(build)), iOS=\(UIDevice.current.systemVersion), device=\(UIDevice.current.model).")
+  }
+
+  var logFileURL: URL {
+    lock.lock()
+    defer { lock.unlock() }
+    return logURL
   }
 
   static func routerHost(_ raw: String) -> String {
@@ -94,16 +103,16 @@ final class DiagnosticsStore: @unchecked Sendable {
 
   private func redact(_ input: String) -> String {
     var output = input
-    let patterns = [
-      #"(?i)\\b(password|keypassphrase|wepkey[0-9]*|_sessiontoken|_sessiontmptoken|authorization|check)\\s*=\\s*[^&\\s,]+"#,
-      #"(?i)bearer\\s+[a-z0-9._~+/-]+=*"#
+    let patterns: [(pattern: String, replacement: String)] = [
+      (#"(?i)\\b(password|keypassphrase|wepkey[0-9]*|_sessiontoken|_sessiontmptoken|authorization|check)\\s*=\\s*[^&\\s,]+"#, "$1=[REDACTED]"),
+      (#"(?i)bearer\\s+[a-z0-9._~+/-]+=*"#, "Bearer [REDACTED]")
     ]
-    for pattern in patterns {
-      if let regex = try? NSRegularExpression(pattern: pattern) {
+    for item in patterns {
+      if let regex = try? NSRegularExpression(pattern: item.pattern) {
         output = regex.stringByReplacingMatches(
           in: output,
           range: NSRange(output.startIndex..., in: output),
-          withTemplate: "$1=[REDACTED]"
+          withTemplate: item.replacement
         )
       }
     }
