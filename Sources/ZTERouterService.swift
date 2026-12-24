@@ -509,6 +509,7 @@ actor ZTERouterService: RouterAPI {
       }
       DiagnosticsStore.shared.log("INFO", "WIFI", "Wi-Fi network read-back verified for accessPointInstance=\(id); SSID and applicable credential matched.")
     }
+  }
   private func wifiBand(_ row: [String: String]) -> String {
     let raw = [row["Band"], row["WLANViewName"], row["_InstID"]].compactMap { $0 }.joined(separator: " ").lowercased()
     if raw.contains("5ghz") || raw.contains("5 ghz") || raw.contains("rd2") || raw.contains("wlan5") { return "5 GHz" }
