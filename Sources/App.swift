@@ -310,28 +310,65 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
 final class Notifier: NSObject, UNUserNotificationCenterDelegate {
   func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
 }
+private struct DeferredTab<Content: View>: View {
+  private let build: () -> Content
+  init(@ViewBuilder _ build: @escaping () -> Content) { self.build = build }
+  var body: some View { build() }
+}
+
 @main struct ZTEMonitorApp: App {
   @State private var model = AppModel()
+  @State private var selectedTab = 0
   @Environment(\.scenePhase) private var phase
   private let notifier = Notifier()
-  init() { UNUserNotificationCenter.current().delegate = notifier }
+
+  init() {
+    UNUserNotificationCenter.current().delegate = notifier
+  }
+
+  private var tabSelection: Binding<Int> {
+    Binding(
+      get: { selectedTab },
+      set: { newValue in
+        let names = ["Home", "Devices", "Wi-Fi", "QoS", "More"]
+        let name = names.indices.contains(newValue) ? names[newValue] : "Unknown"
+        // Write this breadcrumb synchronously before SwiftUI evaluates the selected tab body.
+        DiagnosticsStore.shared.log("WARN", "UI", "Tab selection requested: index=\(newValue), name=\(name).")
+        UserDefaults.standard.set(name, forKey: "ztelastselectedtab")
+        selectedTab = newValue
+      }
+    )
+  }
+
   var body: some Scene {
     WindowGroup {
       Group {
-        if model.router == nil { LoginView() } else {
-          TabView {
-            DashboardView().tabItem { Label("Home", systemImage: "house.fill") }
-            DevicesView().tabItem { Label("Devices", systemImage: "square.grid.2x2.fill") }
-            WiFiView().tabItem { Label("Wi-Fi", systemImage: "wifi") }
-            QoSView().tabItem { Label("QoS", systemImage: "slider.horizontal.3") }
-            SettingsView().tabItem { Label("More", systemImage: "ellipsis") }
+        if model.router == nil {
+          LoginView()
+        } else {
+          TabView(selection: tabSelection) {
+            DeferredTab { DashboardView() }
+              .tabItem { Label("Home", systemImage: "house.fill") }
+              .tag(0)
+            DeferredTab { DevicesView() }
+              .tabItem { Label("Devices", systemImage: "square.grid.2x2.fill") }
+              .tag(1)
+            DeferredTab { WiFiView() }
+              .tabItem { Label("Wi-Fi", systemImage: "wifi") }
+              .tag(2)
+            DeferredTab { QoSView() }
+              .tabItem { Label("QoS", systemImage: "slider.horizontal.3") }
+              .tag(3)
+            DeferredTab { SettingsView() }
+              .tabItem { Label("More", systemImage: "ellipsis") }
+              .tag(4)
           }
           .tint(.cyan)
         }
       }
       .environment(model)
       .preferredColorScheme(.dark)
-      // restarts on resume; cancels (and logs out) in background or when paused
+      // Restarts on resume; cancels (and logs out) in background or when paused.
       .task(id: "\(model.router != nil)\(phase == .background)\(model.paused)") {
         if phase != .background && !model.paused { await model.poll() }
       }
