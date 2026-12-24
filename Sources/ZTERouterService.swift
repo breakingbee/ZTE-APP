@@ -575,21 +575,17 @@ actor ZTERouterService: RouterAPI {
   }
   func wifiConfiguration() async throws -> WiFiConfiguration {
     try await exclusive {
-      try await openMenuView("wlanBasic")
-      let radioXML = try await request("_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua")
-      let radioRows = try parseObject(radioXML, "OBJ_WLANSETTING_ID")
-      let channelRows = try parseObject(radioXML, "OBJ_CHANNEL_ID")
-      guard !radioRows.isEmpty else {
-        DiagnosticsStore.shared.log("ERROR", "WIFI", "Radio configuration response did not contain OBJ_WLANSETTING_ID.")
-        throw RouterError("The router did not return its Wi-Fi radio settings.")
-      }
-
-      try await openMenuView("wlanBasic")
-      let powerXML = try await request("_type=menuData&_tag=wlan_wlanbasiconoff_lua.lua")
-      let powerRows = try parseObject(powerXML, "OBJ_WLANSETTING_ID")
-      try await openMenuView("wlanBasic")
-      let ssidXML = try await request("_type=menuData&_tag=wlan_wlansssidconf_lua.lua")
-      let ssidRows = try parseObject(ssidXML, "OBJ_WLANAP_ID")
+      // Keep the same whole-page parser path that was working on this F6600P.
+      // This firmware's radio response contains multiple XML objects; extracting
+      // OBJ_WLANSETTING_ID separately caused the app to terminate before parsing
+      // completed on the user's device.
+      DiagnosticsStore.shared.log("DEBUG", "WIFI", "Reading radio settings with the standard wlanBasic page parser.")
+      let radioRows = try await page("wlanBasic", "wlan_wlanbasicadconf_lua.lua")
+      DiagnosticsStore.shared.log("DEBUG", "WIFI", "Radio page parsed; records=\(radioRows.count).")
+      let powerRows = try await page("wlanBasic", "wlan_wlanbasiconoff_lua.lua")
+      DiagnosticsStore.shared.log("DEBUG", "WIFI", "Radio power page parsed; records=\(powerRows.count).")
+      let ssidRows = try await page("wlanBasic", "wlan_wlansssidconf_lua.lua")
+      DiagnosticsStore.shared.log("DEBUG", "WIFI", "SSID page parsed; records=\(ssidRows.count).")
 
       var powerByBand: [String: Bool] = [:]
       for row in powerRows where row["Band"] != nil {
@@ -608,11 +604,13 @@ actor ZTERouterService: RouterAPI {
           let width = row["BandWidth"] ?? row["ChannelWidth"] ?? "Not reported"
           let standard = row["Standard"] ?? "Not reported"
           let enabled = powerByBand[band] ?? wifiBool(row["RadioStatus"]) ?? wifiBool(row["Enable"])
-          let channels = availableChannels(for: row, channelRows: channelRows)
-          return WiFiRadio(id: row["_InstID"] ?? band, band: band, enabled: enabled, channel: channel, channelWidth: width, standard: standard, availableChannels: channels)
+          let availableChannels = (row["ChannelList"] ?? "")
+            .components(separatedBy: CharacterSet(charactersIn: ",; /|"))
+            .compactMap(Int.init)
+            .filter { $0 >= 1 && $0 <= (band == "2.4 GHz" ? 14 : 233) }
+          return WiFiRadio(id: row["_InstID"] ?? band, band: band, enabled: enabled, channel: channel, channelWidth: width, standard: standard, availableChannels: Array(Set(availableChannels)).sorted())
         }
 
-      DiagnosticsStore.shared.log("INFO", "WIFI", "Parsed radio objects correctly: radios=\(radios.count), channelProfiles=\(channelRows.count), SSIDs=\(ssidRows.count).")
       let networks = ssidRows
         .filter { $0["ESSID"] != nil }
         .map { row in
@@ -628,6 +626,7 @@ actor ZTERouterService: RouterAPI {
           )
         }
 
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Parsed Wi-Fi configuration with standard parser: radios=\(radios.count), networks=\(networks.count).")
       return WiFiConfiguration(radios: radios, networks: networks)
     }
   }
