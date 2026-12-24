@@ -102,8 +102,13 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
     DiagnosticsStore.shared.log("INFO", "QOS", "User requested QoS configuration refresh.")
     do {
       qos = try await router.qosStatus()
-      qosError = nil
-      DiagnosticsStore.shared.log("INFO", "QOS", "QoS refresh succeeded; queues=\(qos.queues.count), policers=\(qos.policers.count), shapers=\(qos.shapers.count), deviceLimits=\(qos.deviceLimits.count), unavailable=\(qos.unavailable.count).")
+      if qos.unavailable.isEmpty {
+        qosError = nil
+        DiagnosticsStore.shared.log("INFO", "QOS", "QoS refresh completed; queues=\(qos.queues.count), policers=\(qos.policers.count), shapers=\(qos.shapers.count), deviceLimits=\(qos.deviceLimits.count).")
+      } else {
+        qosError = qos.unavailable.joined(separator: "\n")
+        DiagnosticsStore.shared.log("WARN", "QOS", "QoS refresh incomplete; queues=\(qos.queues.count), policers=\(qos.policers.count), shapers=\(qos.shapers.count), deviceLimits=\(qos.deviceLimits.count), unavailable=\(qos.unavailable.count).")
+      }
     } catch {
       qosError = error.localizedDescription
       DiagnosticsStore.shared.log("ERROR", "QOS", "QoS refresh failed: \(error.localizedDescription)")
