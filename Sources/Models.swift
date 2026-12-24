@@ -51,6 +51,7 @@ struct WiFiRadio: Identifiable, Hashable, Sendable {
   var channel: String
   var channelWidth: String
   var standard: String
+  var availableChannels: [Int] = []
 }
 struct WiFiNetwork: Identifiable, Hashable, Sendable {
   let id: String
@@ -80,6 +81,7 @@ protocol RouterAPI: Sendable {
   func wifiConfiguration() async throws -> WiFiConfiguration
   func scanWiFiNeighbors() async throws -> [WiFiNeighbor]
   func qosStatus() async throws -> QoSStatus
+  func setWiFiChannel(_ band: String, _ channel: String) async throws
   func setBlocked(_ mac: String, _ blocked: Bool, recipe: BlockRecipe) async throws
   func reboot() async throws
   func logout() async
@@ -115,14 +117,20 @@ actor MockRouter: RouterAPI {
   func wifiConfiguration() async throws -> WiFiConfiguration {
     WiFiConfiguration(
       radios: [
-        WiFiRadio(id: "radio-24", band: "2.4 GHz", enabled: true, channel: "6", channelWidth: "20 MHz", standard: "802.11n/ax"),
-        WiFiRadio(id: "radio-5", band: "5 GHz", enabled: true, channel: "36", channelWidth: "80 MHz", standard: "802.11ac/ax")
+        WiFiRadio(id: "radio-24", band: "2.4 GHz", enabled: true, channel: demoChannel24, channelWidth: "20 MHz", standard: "802.11n/ax", availableChannels: [1, 6, 11]),
+        WiFiRadio(id: "radio-5", band: "5 GHz", enabled: true, channel: demoChannel5, channelWidth: "80 MHz", standard: "802.11ac/ax", availableChannels: [36, 40, 44, 48, 149, 153, 157, 161])
       ],
       networks: [
         WiFiNetwork(id: "ssid-1", ssid: "ExampleNet_2G", band: "2.4 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2),
         WiFiNetwork(id: "ssid-2", ssid: "ExampleNet_5G", band: "5 GHz", enabled: true, hidden: false, security: "WPA2/WPA3", associatedClients: 2)
       ]
     )
+  }
+  var demoChannel24 = "6"
+  var demoChannel5 = "36"
+  func setWiFiChannel(_ band: String, _ channel: String) async throws {
+    if band == "2.4 GHz" { demoChannel24 = channel }
+    else { demoChannel5 = channel }
   }
   func scanWiFiNeighbors() async throws -> [WiFiNeighbor] {
     [

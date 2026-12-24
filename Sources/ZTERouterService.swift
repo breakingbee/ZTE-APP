@@ -31,6 +31,10 @@ actor ZTERouterService: RouterAPI {
     let stamp = query.isEmpty ? "" : "?\(query)&_=\(guid)"
     guard let url = URL(string: "\(creds.host)/\(stamp)") else { throw RouterError("Bad router address") }
     var r = URLRequest(url: url)
+    r.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+    r.setValue(creds.host, forHTTPHeaderField: "Origin")
+    r.setValue(creds.host + "/", forHTTPHeaderField: "Referer")
+    r.setValue("XMLHttpRequest", forHTTPHeaderField: "X-Requested-With")
     if let body {
       r.httpMethod = "POST"; r.httpBody = Data(body.utf8)
       r.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -239,7 +243,10 @@ actor ZTERouterService: RouterAPI {
           let width = row["BandWidth"] ?? row["ChannelWidth"] ?? "Not reported"
           let standard = row["Standard"] ?? "Not reported"
           let enabled = powerByBand[band] ?? wifiBool(row["RadioStatus"]) ?? wifiBool(row["Enable"])
-          return WiFiRadio(id: row["_InstID"] ?? band, band: band, enabled: enabled, channel: channel, channelWidth: width, standard: standard)
+          let availableChannels = (row["ChannelList"] ?? "")
+            .components(separatedBy: CharacterSet(charactersIn: ",; /|"))
+            .compactMap(Int.init)
+          return WiFiRadio(id: row["_InstID"] ?? band, band: band, enabled: enabled, channel: channel, channelWidth: width, standard: standard, availableChannels: availableChannels)
         }
 
       let networks = ssidRows
@@ -308,6 +315,43 @@ actor ZTERouterService: RouterAPI {
       do { result.shapers = makeRules(try await page("qosShaper", "qos_shaper_lua.lua"), "Shaper") }
       catch { result.unavailable.append("Shapers: \(error.localizedDescription)") }
       return result
+    }
+  }
+  func setWiFiChannel(_ band: String, _ channel: String) async throws {
+    guard band == "2.4 GHz" || band == "5 GHz" else { throw RouterError("Unknown Wi-Fi band.") }
+    let requested = channel.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard requested.lowercased() == "auto" || Int(requested) != nil else { throw RouterError("Choose a valid channel or Auto.") }
+    try await exclusive {
+      let before = try await page("wlanBasic", "wlan_wlanbasicadconf_lua.lua")
+      guard let radio = before.first(where: { wifiBand($0) == band }),
+            let instance = radio["_InstID"], !instance.isEmpty else {
+        throw RouterError("Router did not return the \(band) radio configuration.")
+      }
+      let legal = (radio["ChannelList"] ?? "")
+        .components(separatedBy: CharacterSet(charactersIn: ",; /|"))
+        .compactMap(Int.init)
+      if let number = Int(requested), !legal.isEmpty, !legal.contains(number) {
+        throw RouterError("Channel \(number) is not allowed by the router for \(band).")
+      }
+      var fields: [(String, String)] = [("IF_ACTION", "Apply"), ("_InstID", instance)]
+      if requested.lowercased() == "auto" {
+        fields.append(("AutoChannelEnabled", "1"))
+      } else {
+        fields.append(("AutoChannelEnabled", "0"))
+        fields.append(("Channel", requested))
+      }
+      _ = try await postSigned("wlanBasic", "wlan_wlanbasicadconf_lua.lua", fields)
+      let after = try await page("wlanBasic", "wlan_wlanbasicadconf_lua.lua")
+      guard let updated = after.first(where: { $0["_InstID"] == instance }) else {
+        throw RouterError("Router did not return the radio after the change.")
+      }
+      if requested.lowercased() == "auto" {
+        guard wifiBool(updated["AutoChannelEnabled"]) == true else {
+          throw RouterError("Router did not confirm automatic channel selection.")
+        }
+      } else if Int(updated["Channel"] ?? "") != Int(requested) || wifiBool(updated["AutoChannelEnabled"]) == true {
+        throw RouterError("Router read-back does not match the requested channel. Check the Wi-Fi settings before retrying.")
+      }
     }
   }
   private func normalizedMAC(_ value: String) -> String {

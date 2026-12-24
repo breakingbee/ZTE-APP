@@ -16,6 +16,8 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var qos = QoSStatus()
   var qosLoading = false
   var qosError: String?
+  var channelChanging = false
+  var channelError: String?
   var paused = false
   var demo = false
   var gaming = false
@@ -68,6 +70,16 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
       qos = try await router.qosStatus()
       qosError = nil
     } catch { qosError = error.localizedDescription }
+  }
+  func applyWiFiChannel(_ band: String, _ channel: String) async {
+    guard let router, !channelChanging else { return }
+    channelChanging = true
+    defer { channelChanging = false }
+    do {
+      try await router.setWiFiChannel(band, channel)
+      channelError = nil
+      await refreshWiFi()
+    } catch { channelError = error.localizedDescription }
   }
   private func addingDeviceRates(to current: Snapshot, previous: (Snapshot, Date)?, now: Date) -> Snapshot {
     var updated = current
