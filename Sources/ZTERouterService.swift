@@ -176,6 +176,9 @@ actor ZTERouterService: RouterAPI {
   }
   private func openMenuView(_ view: String) async throws {
     let html = try await request("_type=menuView&_tag=\(view)&Menu3Location=0")
+    if html.contains("SessionTimeout</IF_ERRORSTR>") {
+      _ = try parse(html, context: "menuView/\(view)")
+    }
     let pattern = #"_sessionTmpToken\s*=\s*["']([^"']+)["']"#
     if let regex = try? NSRegularExpression(pattern: pattern),
        let match = regex.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
@@ -204,6 +207,9 @@ actor ZTERouterService: RouterAPI {
     let all = fields + [("_sessionTOKEN", token)]
     let body = all.map { "\(formEncode($0.0))=\(formEncode($0.1))" }.joined(separator: "&")
     let response = try await request("_type=menuData&_tag=\(tag)", body: body, check: true)
+    if response.contains("SessionTimeout</IF_ERRORSTR>") {
+      _ = try parse(response, context: "signed write \(view)/\(tag)")
+    }
     guard response.contains("<IF_ERRORSTR>SUCC</IF_ERRORSTR>") || response.contains("<IF_ERRORTYPE>SUCC</IF_ERRORTYPE>") else {
       let errorText = matches("<IF_ERRORSTR>(.*?)</IF_ERRORSTR>", response).first?.first
         ?? matches("<IF_ERRORTYPE>(.*?)</IF_ERRORTYPE>", response).first?.first
