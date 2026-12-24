@@ -476,10 +476,21 @@ actor ZTERouterService: RouterAPI {
       let refreshedPolicers = try await page("qosSpeed", "qos_speed_lua.lua")
       let refreshedClassifiers = try await page("qosType", "qos_type_lua.lua")
       try await configureQoSDirection(mac: target, direction: "UP", rateMbps: uploadMbps, classifierRows: refreshedClassifiers, policerRows: refreshedPolicers)
-      let final = try await qosStatus()
-      let saved = final.deviceLimits.first { $0.mac == target }
-      guard (downloadMbps == nil ? saved?.downloadMbps == nil : abs((saved?.downloadMbps ?? -1) - (downloadMbps ?? 0)) < 0.00001),
-            (uploadMbps == nil ? saved?.uploadMbps == nil : abs((saved?.uploadMbps ?? -1) - (uploadMbps ?? 0)) < 0.00001) else {
+      let finalPolicers = try await page("qosSpeed", "qos_speed_lua.lua")
+      let finalClassifiers = try await page("qosType", "qos_type_lua.lua")
+      func verifiedRate(_ direction: String) -> Double? {
+        let alias = qosAlias(target, direction)
+        guard let rule = finalClassifiers.first(where: { $0["Alias"] == alias }),
+              let profileID = rule["PolicerQueue"],
+              let profile = finalPolicers.first(where: { $0["_InstID"] == profileID }),
+              let raw = Double(profile["CommittedRate"] ?? "") else { return nil }
+        return raw / 1_000_000
+      }
+      let verifiedDownload = verifiedRate("DOWN")
+      let verifiedUpload = verifiedRate("UP")
+      let downloadOK = downloadMbps.map { verifiedDownload.map { abs($0 - $1) < 0.00001 } ?? false } ?? !finalClassifiers.contains(where: { $0["Alias"] == qosAlias(target, "DOWN") })
+      let uploadOK = uploadMbps.map { verifiedUpload.map { abs($0 - $1) < 0.00001 } ?? false } ?? !finalClassifiers.contains(where: { $0["Alias"] == qosAlias(target, "UP") })
+      guard downloadOK && uploadOK else {
         throw RouterError("The router did not confirm both per-device speed limits. Review QoS settings before retrying.")
       }
     }
