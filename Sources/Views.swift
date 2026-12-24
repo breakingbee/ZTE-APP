@@ -611,7 +611,7 @@ struct WiFiView: View {
                 .background(AppPalette.blue, in: Capsule()).foregroundStyle(.white)
             }.disabled(model.wifiScanLoading)
           }
-          if let error = model.wifiScanError ?? model.channelError {
+          if let error = model.wifiError ?? model.wifiScanError ?? model.channelError {
             Label(error, systemImage: "exclamationmark.triangle.fill")
               .font(.caption).foregroundStyle(AppPalette.orange)
               .padding(13).frame(maxWidth: .infinity, alignment: .leading)
@@ -668,7 +668,11 @@ struct WiFiView: View {
       } message: {
         Text("Changing a channel can briefly interrupt Wi-Fi connections. The router setting will be read back after applying.")
       }
+      .onAppear {
+        DiagnosticsStore.shared.log("INFO", "WIFI", "Wi-Fi screen appeared; cachedConfiguration=\(model.wifi != nil), radios=\(model.wifi?.radios.count ?? 0), networks=\(model.wifi?.networks.count ?? 0).")
+      }
       .task {
+        DiagnosticsStore.shared.log("DEBUG", "WIFI", "Wi-Fi screen task started; loading=\(model.wifiLoading), cachedConfiguration=\(model.wifi != nil).")
         if model.wifi == nil { await model.refreshWiFi() }
       }
       .sheet(item: $editingNetwork) { network in
@@ -681,7 +685,9 @@ struct WiFiView: View {
     PremiumPanel {
       VStack(alignment: .leading, spacing: 10) {
         Text("Your Wi-Fi networks").font(.headline).foregroundStyle(.white)
-        if let config = model.wifi, !config.networks.isEmpty {
+        if model.wifiLoading && model.wifi == nil {
+          ProgressView("Loading router Wi-Fi settings…").tint(AppPalette.cyan).foregroundStyle(AppPalette.muted)
+        } else if let config = model.wifi, !config.networks.isEmpty {
           ForEach(config.networks) { network in
             HStack {
               Image(systemName: "wifi").foregroundStyle(AppPalette.cyan)
@@ -757,7 +763,7 @@ struct WiFiView: View {
               VStack(spacing: 5) {
                 RoundedRectangle(cornerRadius: 5)
                   .fill(channel == recommendation ? AppPalette.green : AppPalette.blue.opacity(0.65))
-                  .frame(height: max(8, CGFloat(value / 100) * 54))
+                  .frame(height: max(8, CGFloat(min(value, 100) / 100) * 54))
                 Text("\(channel)").font(.system(size: 10, weight: .semibold)).foregroundStyle(AppPalette.muted)
               }.frame(maxWidth: .infinity, alignment: .bottom)
             }
@@ -771,13 +777,15 @@ struct WiFiView: View {
 
   private func candidateChannels(for band: String) -> [Int] {
     let allowed = model.wifi?.radios.first(where: { $0.band == band })?.availableChannels ?? []
-    if !allowed.isEmpty { return allowed }
+    let legalRange = band == "2.4 GHz" ? (1...14) : (32...233)
+    let validAllowed = Array(Set(allowed.filter { legalRange.contains($0) })).sorted()
+    if !validAllowed.isEmpty { return validAllowed }
     if band == "2.4 GHz" { return [1, 6, 11] }
-    return Array(Set(model.wifiNeighbors.filter { $0.band == band }.compactMap(\.channel))).sorted()
+    return Array(Set(model.wifiNeighbors.filter { $0.band == band }.compactMap(\.channel).filter { legalRange.contains($0) })).sorted()
   }
 
   private func strength(_ raw: String) -> Double {
-    guard let value = Double(raw) else { return 20 }
+    guard let value = Double(raw), value.isFinite else { return 20 }
     if value < 0 { return min(100, max(1, 100 + value)) }
     return min(100, max(1, value))
   }
@@ -785,10 +793,11 @@ struct WiFiView: View {
   private func channelScore(_ channel: Int, band: String) -> Double {
     model.wifiNeighbors.filter { $0.band == band }.reduce(0.0) { total, network in
       guard let neighborChannel = network.channel else { return total }
-      let distance = abs(neighborChannel - channel)
+      // Convert before subtracting: router-provided Int values must never overflow abs(Int.min).
+      let distance = abs(Double(neighborChannel) - Double(channel))
       if band == "2.4 GHz" {
         guard distance <= 4 else { return total }
-        return total + strength(network.signal) * Double(5 - distance) / 5
+        return total + strength(network.signal) * (5 - distance) / 5
       }
       return total + (distance == 0 ? strength(network.signal) : 0)
     }
@@ -1143,9 +1152,24 @@ struct SettingsView: View {
               Toggle(isOn: $model.paused) {
                 VStack(alignment: .leading, spacing: 3) {
                   Text("Pause live monitoring").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                  Text("Stops background polling while you use the router's web interface").font(.caption2).foregroundStyle(AppPalette.muted)
+                  Text("Stops router polling while you use the router's web interface").font(.caption2).foregroundStyle(AppPalette.muted)
                 }
               }.tint(AppPalette.cyan)
+              Divider().overlay(.white.opacity(0.08))
+              Toggle(isOn: Binding(
+                get: { model.fiberAlertsEnabled },
+                set: { enabled in Task { await model.setFiberAlertsEnabled(enabled) } }
+              )) {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text("Fiber health notifications").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                  Text("Notify on loss of signal or critical optical receive power").font(.caption2).foregroundStyle(AppPalette.muted)
+                }
+              }.tint(AppPalette.cyan)
+              Text("Alerts are checked while live monitoring is running. iOS suspends router polling when the app is in the background or closed, so these are not guaranteed in that state.")
+                .font(.caption2).foregroundStyle(AppPalette.muted)
+              if let message = model.fiberAlertsPermissionMessage {
+                Label(message, systemImage: "bell.slash.fill").font(.caption2).foregroundStyle(AppPalette.orange)
+              }
               Divider().overlay(.white.opacity(0.08))
               NavigationLink {
                 FiberHealthView()
