@@ -803,7 +803,7 @@ struct WiFiView: View {
 
 struct WiFiNetworkEditor: View {
   @Environment(AppModel.self) private var model
-  @Environment(\\.dismiss) private var dismiss
+  @Environment(\.dismiss) private var dismiss
   let network: WiFiNetwork
   @State private var ssid: String
   @State private var password = ""
