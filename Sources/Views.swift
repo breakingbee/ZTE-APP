@@ -48,6 +48,12 @@ struct DashboardView: View {
         AreaMark(x: .value("Time", s.id), y: .value("Mbps", s.down), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Down")).opacity(0.5)
         AreaMark(x: .value("Time", s.id), y: .value("Mbps", s.up), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Up")).opacity(0.5)
       }.frame(height: 180)
+      Section("Traffic by network and port") {
+        ForEach(model.snap.links) { l in
+          let r = model.rates[l.id]
+          LabeledContent(l.name, value: String(format: "↓ %.1f  ↑ %.1f Mbps", r?.down ?? 0, r?.up ?? 0))
+        }
+      }
       Button(model.gaming ? "Stop Gaming Mode" : "Gaming Mode", systemImage: "gamecontroller.fill") { Task { await model.toggleGaming() } }
       Toggle("Pause Polling", isOn: $model.paused)
       LabeledContent("CPU", value: model.snap.cpu.map { "\(Int($0))%" } ?? "–")

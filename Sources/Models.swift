@@ -14,7 +14,10 @@ struct Device: Identifiable, Hashable {
     return "network"
   }
 }
+/// A Wi-Fi network or LAN port that has its own byte counters
+struct Link: Identifiable { let id, name: String; var sent, received: Double }
 struct Snapshot {
+  var links: [Link] = []
   var devices: [Device] = []
   var sent = 0.0, received = 0.0   // router side: sent = client download
   var rx: Double?, tx: Double?, temp: Double?, los = false
@@ -50,6 +53,7 @@ actor MockRouter: RouterAPI {
   func snapshot() async throws -> Snapshot {
     ticks += 1
     s.sent += .random(in: 2e6...30e6); s.received += .random(in: 2e5...4e6)
+    s.links = [Link(id: "w", name: "Demo Wi-Fi 5 GHz · ch 36", sent: s.sent * 0.7, received: s.received * 0.7), Link(id: "l", name: "LAN port 1", sent: s.sent * 0.3, received: s.received * 0.3)]
     s.devices = all.prefix(ticks > 5 ? 5 : 4).filter { !blocked.contains($0.0) }.map { Device(mac: $0.0, name: $0.1, ip: "192.168.1.\($0.0.suffix(2))", link: $0.2, rssi: $0.3 == 0 ? nil : $0.3) }
     s.rx = .random(in: -20 ... -19); s.tx = 2.3; s.temp = 44; s.cpu = .random(in: 8...30); s.mem = 47; s.uptime = 356_000 + ticks * 2
     return s

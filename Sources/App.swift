@@ -6,6 +6,7 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
   var snap = Snapshot()
   var samples: [Sample] = []
   var error: String?
+  var rates: [String: (down: Double, up: Double)] = [:]
   var paused = false
   var demo = false
   var gaming = false
@@ -39,6 +40,9 @@ struct Sample: Identifiable { let id = Date(); let down, up: Double }
           let dt = now.timeIntervalSince(t)
           let mbps = { (new: Double, old: Double) in max(0, new - old) * 8 / dt / 1e6 }
           samples = Array((samples + [Sample(down: mbps(s.sent, p.sent), up: mbps(s.received, p.received))]).suffix(60))
+          for l in s.links {
+            if let o = p.links.first(where: { $0.id == l.id }) { rates[l.id] = (mbps(l.sent, o.sent), mbps(l.received, o.received)) }
+          }
         }
         last = (s, now); snap = s; error = nil
         alertNew(s.devices)

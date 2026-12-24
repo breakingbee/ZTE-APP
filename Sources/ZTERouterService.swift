@@ -102,18 +102,28 @@ actor ZTERouterService: RouterAPI {
         if let u = i["PowerOnTime"] { s.uptime = Int(u) }
       }
       for i in try await page("localNetStatus", "status_lan_info_lua.lua") {
-        s.sent += Double(i["OutBytes"] ?? "") ?? 0; s.received += Double(i["InBytes"] ?? "") ?? 0
+        let id = i["_InstID"] ?? ""
+        guard let out = Double(i["OutBytes"] ?? ""), let inn = Double(i["InBytes"] ?? "") else { continue }
+        s.links.append(Link(id: id, name: "LAN port \(id.last.map(String.init) ?? "?")", sent: out, received: inn))
       }
+      // each network arrives twice (settings, then counters) under one _InstID
+      var nets: [String: [String: String]] = [:]
       for i in try parse(await request("_type=menuData&_tag=wlan_wlanstatus_lua.lua")) {
-        s.sent += Double(i["TotalBytesSent"] ?? "") ?? 0; s.received += Double(i["TotalBytesReceived"] ?? "") ?? 0
+        if let id = i["_InstID"] { nets[id, default: [:]].merge(i) { $1 } }
       }
+      for (id, n) in nets.sorted(by: { $0.key < $1.key }) where n["Enable"] == "1" {
+        guard let out = Double(n["TotalBytesSent"] ?? ""), let inn = Double(n["TotalBytesReceived"] ?? "") else { continue }
+        let name = [n["ESSID"], n["Band"], n["ChannelInUsed"].map { "ch \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        s.links.append(Link(id: id, name: name, sent: out, received: inn))
+      }
+      s.sent = s.links.reduce(0) { $0 + $1.sent }
+      s.received = s.links.reduce(0) { $0 + $1.received }
       for (tag, wifi) in [("wlan_client_stat_lua.lua", true), ("accessdev_landevs_lua.lua", false)] {
         for i in try parse(await request("_type=menuData&_tag=\(tag)")) {
           guard let mac = i["MACAddress"]?.uppercased() else { continue }
           let alias = i["AliasName"] ?? ""
-          // SSID/AP 1-4 = 2.4 GHz, 5-8 = 5 GHz
-          let ap = Int(alias.split(whereSeparator: { !$0.isNumber }).last ?? "") ?? 0
-          let link = wifi ? (ap >= 5 ? "5 GHz" : ap > 0 ? "2.4 GHz" : "Wi-Fi") : (alias.isEmpty ? "LAN" : alias)
+          if s.devices.contains(where: { $0.mac == mac }) { continue }
+          let link = wifi ? (i["BAND"] ?? "Wi-Fi") : (alias.isEmpty ? "LAN" : alias)
           s.devices.append(Device(mac: mac, name: i["HostName"] ?? mac, ip: i["IPAddress"] ?? "", link: link, rssi: i["RSSI"].flatMap(Int.init)))
         }
       }
