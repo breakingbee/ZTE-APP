@@ -185,7 +185,7 @@ actor ZTERouterService: RouterAPI {
   private func page(_ view: String, _ tag: String) async throws -> [[String: String]] {
     try await openMenuView(view)
     let xml = try await request("_type=menuData&_tag=\(tag)")
-    return try parse(xml)
+    return try parse(xml, context: "\(view)/\(tag)")
   }
   private func formEncode(_ value: String) -> String {
     let safe = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
@@ -215,10 +215,10 @@ actor ZTERouterService: RouterAPI {
     let re = try! NSRegularExpression(pattern: pattern, options: .dotMatchesLineSeparators)
     return re.matches(in: s, range: NSRange(s.startIndex..., in: s)).map { m in (1..<m.numberOfRanges).map { Range(m.range(at: $0), in: s).map { String(s[$0]) } ?? "" } }
   }
-  private func parse(_ xml: String) throws -> [[String: String]] {
+  private func parse(_ xml: String, context: String = "router response") throws -> [[String: String]] {
     if xml.contains("SessionTimeout</IF_ERRORSTR>") {
       if !loggedSessionTimeout {
-        DiagnosticsStore.shared.log("WARN", "SESSION", "Router XML returned SessionTimeout.")
+        DiagnosticsStore.shared.log("WARN", "SESSION", "Router XML returned SessionTimeout while reading \(context).")
         loggedSessionTimeout = true
       }
       throw RouterError("SessionTimeout")
@@ -230,7 +230,7 @@ actor ZTERouterService: RouterAPI {
   private func parseObject(_ xml: String, _ objectName: String) throws -> [[String: String]] {
     let tag = NSRegularExpression.escapedPattern(for: objectName)
     guard let payload = matches("<\\(tag)>(.*?)</\\(tag)>", xml).first?.first else { return [] }
-    return try parse(payload)
+    return try parse(payload, context: objectName)
   }
   private func encodedFields(_ xml: String) -> Set<String> {
     let values = matches("<encode>(.*?)</encode>", xml).compactMap { $0.first }
@@ -326,7 +326,7 @@ actor ZTERouterService: RouterAPI {
       }
       // each network arrives twice (settings, then counters) under one _InstID
       var nets: [String: [String: String]] = [:]
-      for i in try parse(await request("_type=menuData&_tag=wlan_wlanstatus_lua.lua")) {
+      for i in try parse(await request("_type=menuData&_tag=wlan_wlanstatus_lua.lua"), context: "snapshot/wlan_wlanstatus_lua.lua") {
         if let id = i["_InstID"] { nets[id, default: [:]].merge(i) { $1 } }
       }
       for (id, n) in nets.sorted(by: { $0.key < $1.key }) where n["Enable"] == "1" {
@@ -337,7 +337,7 @@ actor ZTERouterService: RouterAPI {
       s.sent = s.links.reduce(0) { $0 + $1.sent }
       s.received = s.links.reduce(0) { $0 + $1.received }
       for (tag, wifi) in [("wlan_client_stat_lua.lua", true), ("accessdev_landevs_lua.lua", false)] {
-        for i in try parse(await request("_type=menuData&_tag=\(tag)")) {
+        for i in try parse(await request("_type=menuData&_tag=\(tag)"), context: "snapshot/\(tag)") {
           guard let mac = i["MACAddress"]?.uppercased() else { continue }
           let alias = i["AliasName"] ?? ""
           if s.devices.contains(where: { $0.mac == mac }) { continue }
@@ -573,7 +573,7 @@ actor ZTERouterService: RouterAPI {
       for (band, queryValue) in [("2.4 GHz", "ScanAP"), ("5 GHz", "ScanAP5g")] {
         try await openMenuView("wlanStaScanAP")
         let xml = try await request("_type=menuData&_tag=tot_wlan_wlan_profile_lua.lua&APGetFrom=\(queryValue)")
-        let rows = try parse(xml)
+        let rows = try parse(xml, context: "Wi-Fi scan \(band)")
         DiagnosticsStore.shared.log("DEBUG", "WIFI", "\(band) scan returned \(rows.count) rows.")
         for row in rows {
           found.append(WiFiNeighbor(
