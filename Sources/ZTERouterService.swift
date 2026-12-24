@@ -551,11 +551,37 @@ actor ZTERouterService: RouterAPI {
     if let mode = row["EncryptionType"], !mode.isEmpty { return mode }
     return beacon.isEmpty ? "Unknown" : (row["BeaconType"] ?? "Unknown")
   }
+  private func availableChannels(for radio: [String: String], channelRows: [[String: String]]) -> [Int] {
+    let band = wifiBand(radio)
+    let width = radio["BandWidth"] ?? radio["ChannelWidth"] ?? ""
+    let country = radio["CountryCode"] ?? ""
+    let matching = channelRows.first {
+      wifiBand($0) == band &&
+      ($0["BandWidth"] ?? "") == width &&
+      ($0["CountryCode"] ?? "") == country
+    } ?? channelRows.first {
+      wifiBand($0) == band && ($0["BandWidth"] ?? "") == width
+    }
+    let raw = matching?["ChannelList"] ?? radio["ChannelList"] ?? ""
+    return raw.components(separatedBy: CharacterSet(charactersIn: ",; /|")).compactMap(Int.init)
+  }
   func wifiConfiguration() async throws -> WiFiConfiguration {
     try await exclusive {
-      let radioRows = try await page("wlanBasic", "wlan_wlanbasicadconf_lua.lua")
-      let powerRows = try await page("wlanBasic", "wlan_wlanbasiconoff_lua.lua")
-      let ssidRows = try await page("wlanBasic", "wlan_wlansssidconf_lua.lua")
+      try await openMenuView("wlanBasic")
+      let radioXML = try await request("_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua")
+      let radioRows = try parseObject(radioXML, "OBJ_WLANSETTING_ID")
+      let channelRows = try parseObject(radioXML, "OBJ_CHANNEL_ID")
+      guard !radioRows.isEmpty else {
+        DiagnosticsStore.shared.log("ERROR", "WIFI", "Radio configuration response did not contain OBJ_WLANSETTING_ID.")
+        throw RouterError("The router did not return its Wi-Fi radio settings.")
+      }
+
+      try await openMenuView("wlanBasic")
+      let powerXML = try await request("_type=menuData&_tag=wlan_wlanbasiconoff_lua.lua")
+      let powerRows = try parseObject(powerXML, "OBJ_WLANSETTING_ID")
+      try await openMenuView("wlanBasic")
+      let ssidXML = try await request("_type=menuData&_tag=wlan_wlansssidconf_lua.lua")
+      let ssidRows = try parseObject(ssidXML, "OBJ_WLANAP_ID")
 
       var powerByBand: [String: Bool] = [:]
       for row in powerRows where row["Band"] != nil {
@@ -574,12 +600,11 @@ actor ZTERouterService: RouterAPI {
           let width = row["BandWidth"] ?? row["ChannelWidth"] ?? "Not reported"
           let standard = row["Standard"] ?? "Not reported"
           let enabled = powerByBand[band] ?? wifiBool(row["RadioStatus"]) ?? wifiBool(row["Enable"])
-          let availableChannels = (row["ChannelList"] ?? "")
-            .components(separatedBy: CharacterSet(charactersIn: ",; /|"))
-            .compactMap(Int.init)
-          return WiFiRadio(id: row["_InstID"] ?? band, band: band, enabled: enabled, channel: channel, channelWidth: width, standard: standard, availableChannels: availableChannels)
+          let channels = availableChannels(for: row, channelRows: channelRows)
+          return WiFiRadio(id: row["_InstID"] ?? band, band: band, enabled: enabled, channel: channel, channelWidth: width, standard: standard, availableChannels: channels)
         }
 
+      DiagnosticsStore.shared.log("INFO", "WIFI", "Parsed radio objects correctly: radios=\(radios.count), channelProfiles=\(channelRows.count), SSIDs=\(ssidRows.count).")
       let networks = ssidRows
         .filter { $0["ESSID"] != nil }
         .map { row in
@@ -890,14 +915,15 @@ actor ZTERouterService: RouterAPI {
     DiagnosticsStore.shared.log("INFO", "WIFI", "Changing \(band) channel to \(requested).")
     guard requested.lowercased() == "auto" || Int(requested) != nil else { throw RouterError("Choose a valid channel or Auto.") }
     try await exclusive {
-      let before = try await page("wlanBasic", "wlan_wlanbasicadconf_lua.lua")
-      guard let radio = before.first(where: { wifiBand($0) == band }),
+      try await openMenuView("wlanBasic")
+      let beforeXML = try await request("_type=menuData&_tag=wlan_wlanbasicadconf_lua.lua")
+      let radioRows = try parseObject(beforeXML, "OBJ_WLANSETTING_ID")
+      let channelRows = try parseObject(beforeXML, "OBJ_CHANNEL_ID")
+      guard let radio = radioRows.first(where: { wifiBand($0) == band }),
             let instance = radio["_InstID"], !instance.isEmpty else {
         throw RouterError("Router did not return the \(band) radio configuration.")
       }
-      let legal = (radio["ChannelList"] ?? "")
-        .components(separatedBy: CharacterSet(charactersIn: ",; /|"))
-        .compactMap(Int.init)
+      let legal = availableChannels(for: radio, channelRows: channelRows)
       if let number = Int(requested), !legal.isEmpty, !legal.contains(number) {
         throw RouterError("Channel \(number) is not allowed by the router for \(band).")
       }
