@@ -900,7 +900,7 @@ struct QoSView: View {
               HStack {
                 Image(systemName: "slider.horizontal.3").font(.title2).foregroundStyle(AppPalette.cyan)
                 Spacer()
-                Text(model.qos.isAvailable ? "CONFIGURATION FOUND" : "CHECKING FIRMWARE")
+                Text(model.qos.isAvailable ? "CONFIGURATION FOUND" : (model.qos.unavailable.count >= 4 ? "PAGES UNAVAILABLE" : "CHECKING FIRMWARE"))
                   .font(.system(size: 9, weight: .bold)).tracking(0.8)
                   .foregroundStyle(model.qos.isAvailable ? AppPalette.green : AppPalette.orange)
               }
@@ -956,7 +956,9 @@ struct QoSView: View {
             }
           }
           if !model.qos.isAvailable && !model.qosLoading {
-            Text("No readable QoS objects were returned. This can mean QoS is disabled or the ISP firmware does not expose these handlers.")
+            Text(model.qos.unavailable.count >= 4
+              ? "The router is not opening the QoS page contexts. This firmware may hide QoS from its web menu; the app will not attempt configuration writes until those pages are available."
+              : "No readable QoS objects were returned. This can mean QoS is disabled or the ISP firmware does not expose these handlers.")
               .font(.caption).foregroundStyle(AppPalette.muted)
           }
         }.padding(18)
