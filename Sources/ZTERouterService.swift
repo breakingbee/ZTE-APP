@@ -145,6 +145,9 @@ actor ZTERouterService: RouterAPI {
         return retried
       } catch {
         DiagnosticsStore.shared.log("ERROR", "SESSION", "Operation still failed after session renewal: \(error.localizedDescription)")
+        if let retryError = error as? RouterError, retryError.errorDescription == "SessionTimeout" {
+          throw RouterError("The router session expired again after re-login. Reconnect to the router and share the Diagnostics log.")
+        }
         throw error
       }
     }
@@ -229,7 +232,10 @@ actor ZTERouterService: RouterAPI {
   }
   private func parseObject(_ xml: String, _ objectName: String) throws -> [[String: String]] {
     let tag = NSRegularExpression.escapedPattern(for: objectName)
-    guard let payload = matches("<\\(tag)>(.*?)</\\(tag)>", xml).first?.first else { return [] }
+    guard let payload = matches("<\\(tag)>(.*?)</\\(tag)>", xml).first?.first else {
+      DiagnosticsStore.shared.log("WARN", "PARSER", "Router response did not contain expected object \(objectName); responseBytes=\(xml.utf8.count).")
+      return []
+    }
     return try parse(payload, context: objectName)
   }
   private func encodedFields(_ xml: String) -> Set<String> {
@@ -474,6 +480,7 @@ actor ZTERouterService: RouterAPI {
       let verifyAPs = try parseObject(verifyXML, "OBJ_WLANAP_ID")
       guard let verifiedAP = verifyAPs.first(where: { $0["_InstID"] == id }),
             verifiedAP["ESSID"] == ssid else {
+        DiagnosticsStore.shared.log("ERROR", "WIFI", "SSID read-back mismatch for accessPointInstance=\(id); returnedAccessPoints=\(verifyAPs.count), requestedLength=\(ssid.utf8.count).")
         throw RouterError("The router did not confirm the new Wi-Fi name.")
       }
       if isPSK {
