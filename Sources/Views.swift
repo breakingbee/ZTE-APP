@@ -1,268 +1,838 @@
 import SwiftUI
 import Charts
+
+private enum AppPalette {
+  static let background = Color(red: 0.035, green: 0.055, blue: 0.095)
+  static let panel = Color(red: 0.075, green: 0.105, blue: 0.165)
+  static let panelAlt = Color(red: 0.095, green: 0.135, blue: 0.205)
+  static let blue = Color(red: 0.24, green: 0.56, blue: 1.0)
+  static let cyan = Color(red: 0.20, green: 0.83, blue: 0.91)
+  static let muted = Color(red: 0.59, green: 0.67, blue: 0.79)
+  static let green = Color(red: 0.25, green: 0.86, blue: 0.62)
+  static let orange = Color(red: 1.0, green: 0.68, blue: 0.29)
+  static let red = Color(red: 1.0, green: 0.35, blue: 0.40)
+}
+
+private struct PremiumPanel<Content: View>: View {
+  var padding: CGFloat = 16
+  @ViewBuilder var content: Content
+  var body: some View {
+    content
+      .padding(padding)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(.white.opacity(0.055), lineWidth: 1))
+  }
+}
+
+private struct Eyebrow: View {
+  let title: String
+  var body: some View {
+    Text(title.uppercased())
+      .font(.system(size: 11, weight: .bold, design: .rounded))
+      .tracking(1.25)
+      .foregroundStyle(AppPalette.muted)
+  }
+}
+
 struct LoginView: View {
   @Environment(AppModel.self) private var model
-  @State private var c = Keychain.load() ?? Credentials()
+  @State private var credentials = Keychain.load() ?? Credentials()
   @State private var demo = false
   @State private var working = false
+
   var body: some View {
-    Form {
-      Section("ZTE F6600P") {
-        TextField("Address", text: $c.host)
-        TextField("Username", text: $c.user)
-        SecureField("Password", text: $c.password)
-      }.textInputAutocapitalization(.never).autocorrectionDisabled()
-      Toggle("Demo / Mock Mode", isOn: $demo)
-      Button(working ? "Connecting…" : "Connect") {
-        working = true
-        Task { await model.connect(c, demo: demo); working = false }
-      }.disabled(working)
-      if let e = model.error { Text(e).foregroundStyle(.red) }
+    ZStack {
+      LinearGradient(colors: [AppPalette.background, Color(red: 0.055, green: 0.105, blue: 0.19), AppPalette.background], startPoint: .topLeading, endPoint: .bottomTrailing)
+        .ignoresSafeArea()
+      ScrollView {
+        VStack(alignment: .leading, spacing: 26) {
+          VStack(alignment: .leading, spacing: 14) {
+            ZStack {
+              RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .fill(LinearGradient(colors: [AppPalette.blue, AppPalette.cyan], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 76, height: 76)
+              Image(systemName: "wifi.router.fill")
+                .font(.system(size: 34, weight: .medium))
+                .foregroundStyle(.white)
+            }
+            Text("ZTEMonitor")
+              .font(.system(size: 36, weight: .bold, design: .rounded))
+              .foregroundStyle(.white)
+            Text("Your network. Your rules.")
+              .font(.title3)
+              .foregroundStyle(AppPalette.muted)
+            Text("Connect directly to your ZTE router to monitor devices, manage Wi-Fi and control traffic.")
+              .font(.subheadline)
+              .foregroundStyle(AppPalette.muted.opacity(0.9))
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 16) {
+              Eyebrow(title: "Router connection")
+              VStack(spacing: 12) {
+                credentialField("Router address", text: $credentials.host, icon: "network")
+                credentialField("Username", text: $credentials.user, icon: "person")
+                VStack(alignment: .leading, spacing: 8) {
+                  Label("Password", systemImage: "lock").font(.caption.weight(.semibold)).foregroundStyle(AppPalette.muted)
+                  SecureField("Router password", text: $credentials.password)
+                    .textContentType(.password)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(14)
+                    .background(AppPalette.background, in: RoundedRectangle(cornerRadius: 13))
+                }
+              }
+              Toggle(isOn: $demo) {
+                VStack(alignment: .leading, spacing: 2) {
+                  Text("Demo mode").font(.subheadline.weight(.semibold))
+                  Text("Preview the interface without changing your router").font(.caption).foregroundStyle(AppPalette.muted)
+                }
+              }.tint(AppPalette.cyan)
+              Button {
+                working = true
+                Task { await model.connect(credentials, demo: demo); working = false }
+              } label: {
+                HStack {
+                  if working { ProgressView().tint(.white) }
+                  Text(working ? "Connecting…" : "Connect to router")
+                  Spacer()
+                  Image(systemName: "arrow.right")
+                }
+                .font(.headline)
+                .foregroundStyle(.white)
+                .padding(16)
+                .background(LinearGradient(colors: [AppPalette.blue, Color(red: 0.20, green: 0.66, blue: 0.88)], startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 15))
+              }.disabled(working || (!demo && credentials.password.isEmpty))
+              if let error = model.error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                  .font(.caption)
+                  .foregroundStyle(AppPalette.red)
+              }
+            }
+          }
+          HStack(spacing: 8) {
+            Image(systemName: "lock.shield.fill").foregroundStyle(AppPalette.green)
+            Text("Credentials are stored securely in the iPhone Keychain.")
+              .font(.caption)
+              .foregroundStyle(AppPalette.muted)
+          }
+        }
+        .padding(22)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+      }
+    }
+  }
+
+  private func credentialField(_ title: String, text: Binding<String>, icon: String) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Label(title, systemImage: icon).font(.caption.weight(.semibold)).foregroundStyle(AppPalette.muted)
+      TextField(title, text: text)
+        .textInputAutocapitalization(.never)
+        .autocorrectionDisabled()
+        .keyboardType(title == "Router address" ? .URL : .default)
+        .padding(14)
+        .background(AppPalette.background, in: RoundedRectangle(cornerRadius: 13))
     }
   }
 }
-struct Dial: View {
-  let title: String, value: Double, range: ClosedRange<Double>, unit: String, color: Color
-  var body: some View {
-    VStack {
-      Gauge(value: min(max(value, range.lowerBound), range.upperBound), in: range) { Text(unit) } currentValueLabel: { Text(value, format: .number.precision(.fractionLength(1))) }
-        .gaugeStyle(.accessoryCircular).tint(color).scaleEffect(1.7).frame(height: 110)
-        .animation(.spring, value: value)
-      Text("\(title) (\(unit))").font(.caption)
-    }.frame(maxWidth: .infinity)
-  }
-}
-extension View {
-  func card() -> some View { padding().frame(maxWidth: .infinity, alignment: .leading).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20)) }
-}
-struct Tile: View {
-  let title, value, icon: String
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
-      Text(value).font(.title2.bold().monospacedDigit())
-    }.card()
-  }
-}
+
 struct DashboardView: View {
   @Environment(AppModel.self) private var model
-  @State private var confirmGaming = false
-  private func total(_ id: String) -> Double { model.rates[id].map { $0.down + $0.up } ?? 0 }
+
+  private var latest: Sample? { model.samples.last }
+  private var connectedCount: Int { model.snap.devices.filter { d in !model.blocked.contains(where: { $0.mac == d.mac }) }.count }
+
   var body: some View {
-    @Bindable var model = model
-    let now = model.samples.last
-    let links = model.snap.links.sorted { total($0.id) > total($1.id) }
-    let peak = max(1, links.map { total($0.id) }.max() ?? 1)
     NavigationStack {
-      ScrollView {
-        VStack(spacing: 14) {
-          if let e = model.error { Text(e).foregroundStyle(.red).card() }
-          VStack(alignment: .leading) {
-            HStack {
-              speed("Download", now?.down ?? 0, "arrow.down")
-              Spacer()
-              speed("Upload", now?.up ?? 0, "arrow.up")
-            }
-            Chart(model.samples) { p in
-              AreaMark(x: .value("Time", p.id), y: .value("Mbps", p.down), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Down")).interpolationMethod(.monotone).opacity(0.6)
-              AreaMark(x: .value("Time", p.id), y: .value("Mbps", p.up), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Up")).interpolationMethod(.monotone).opacity(0.6)
-            }.chartXAxis(.hidden).frame(height: 160)
-          }.card()
-          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-            Tile(title: "CPU", value: model.snap.cpu.map { "\(Int($0))%" } ?? "–", icon: "cpu")
-            Tile(title: "Memory", value: model.snap.mem.map { "\(Int($0))%" } ?? "–", icon: "memorychip")
-            Tile(title: "Fiber RX", value: model.snap.rx.map { String(format: "%.1f dBm", $0) } ?? "–", icon: "light.max")
-            Tile(title: "Uptime", value: model.snap.uptime.map { "\($0 / 86400)d \($0 % 86400 / 3600)h" } ?? "–", icon: "clock")
+      ScrollView(showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 18) {
+          header
+          if let error = model.error {
+            HStack(alignment: .top, spacing: 10) {
+              Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(AppPalette.orange)
+              Text(error).font(.caption).foregroundStyle(.white)
+            }.padding(14).frame(maxWidth: .infinity, alignment: .leading).background(AppPalette.red.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
           }
-          VStack(alignment: .leading, spacing: 12) {
-            Text("Busiest networks and ports").font(.headline)
-            ForEach(links) { l in
-              VStack(alignment: .leading, spacing: 4) {
-                Text(l.name).font(.subheadline)
-                ProgressView(value: min(total(l.id) / peak, 1))
-                Text(String(format: "↓ %.1f   ↑ %.1f Mbps", model.rates[l.id]?.down ?? 0, model.rates[l.id]?.up ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-              }
-            }
-          }.card()
-          VStack(alignment: .leading, spacing: 10) {
-            Button(model.gaming ? "Stop Gaming Mode" : "Gaming Mode", systemImage: "gamecontroller.fill") {
-              if model.gaming { Task { await model.toggleGaming() } } else { confirmGaming = true }
-            }.buttonStyle(.borderedProminent)
-            Text("Blocks every device you haven't whitelisted. Needs the block request set in Settings.").font(.caption).foregroundStyle(.secondary)
-            Toggle("Pause Polling", isOn: $model.paused)
-          }.card()
-        }.padding()
+          internetCard
+          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
+            statCard("Connected devices", value: "\(connectedCount)", detail: "\(model.blocked.count) blocked", icon: "person.2.fill", tint: AppPalette.cyan)
+            statCard("Traffic policies", value: model.qos.isAvailable ? "Active" : "Check", detail: "QoS management", icon: "slider.horizontal.3", tint: AppPalette.blue)
+            statCard("Fiber RX", value: model.snap.rx.map { String(format: "%.1f dBm", $0) } ?? "—", detail: model.snap.los ? "Loss of signal" : "Optical level", icon: "wave.3.right", tint: model.snap.los ? AppPalette.red : AppPalette.green)
+            statCard("Router uptime", value: model.snap.uptime.map { "\($0 / 86400)d \($0 % 86400 / 3600)h" } ?? "—", detail: "Since last restart", icon: "clock.fill", tint: AppPalette.orange)
+          }
+          devicesPreview
+          routerHealth
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 28)
       }
-      .background(Color(.systemGroupedBackground))
-      .navigationTitle("My Router")
-      .confirmationDialog("Block all non-whitelisted devices? Whitelist this iPhone and your access point first.", isPresented: $confirmGaming, titleVisibility: .visible) {
-        Button("Start Gaming Mode", role: .destructive) { Task { await model.toggleGaming() } }
+      .background(AppPalette.background.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+    }
+  }
+
+  private var header: some View {
+    HStack {
+      VStack(alignment: .leading, spacing: 5) {
+        Eyebrow(title: "ZTE NETWORK CONTROL")
+        Text("Overview").font(.system(size: 31, weight: .bold, design: .rounded)).foregroundStyle(.white)
+      }
+      Spacer()
+      HStack(spacing: 7) {
+        Circle().fill(AppPalette.green).frame(width: 8, height: 8)
+        Text("ONLINE").font(.system(size: 10, weight: .bold)).tracking(0.8)
+      }
+      .foregroundStyle(AppPalette.green)
+      .padding(.horizontal, 11).padding(.vertical, 9)
+      .background(AppPalette.green.opacity(0.11), in: Capsule())
+    }
+  }
+
+  private var internetCard: some View {
+    VStack(alignment: .leading, spacing: 15) {
+      HStack {
+        Label("INTERNET ACTIVITY", systemImage: "waveform.path")
+          .font(.system(size: 11, weight: .bold)).tracking(1.0)
+          .foregroundStyle(.white.opacity(0.75))
+        Spacer()
+        Image(systemName: "arrow.up.right")
+          .font(.caption.weight(.bold))
+          .foregroundStyle(.white.opacity(0.8))
+      }
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Text(String(format: "%.1f", (latest?.down ?? 0) + (latest?.up ?? 0)))
+          .font(.system(size: 43, weight: .bold, design: .rounded))
+          .monospacedDigit()
+          .foregroundStyle(.white)
+        Text("Mbps").font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.75))
+      }
+      HStack(spacing: 24) {
+        speedMetric("Download", value: latest?.down ?? 0, icon: "arrow.down", tint: AppPalette.cyan)
+        speedMetric("Upload", value: latest?.up ?? 0, icon: "arrow.up", tint: .white)
+      }
+      Chart(model.samples) { sample in
+        AreaMark(x: .value("Time", sample.id), y: .value("Mbps", sample.down))
+          .foregroundStyle(LinearGradient(colors: [AppPalette.cyan.opacity(0.48), AppPalette.cyan.opacity(0.02)], startPoint: .top, endPoint: .bottom))
+          .interpolationMethod(.catmullRom)
+        LineMark(x: .value("Time", sample.id), y: .value("Download", sample.down))
+          .foregroundStyle(AppPalette.cyan)
+          .lineStyle(StrokeStyle(lineWidth: 2.2, lineCap: .round))
+          .interpolationMethod(.catmullRom)
+        LineMark(x: .value("Time", sample.id), y: .value("Upload", sample.up))
+          .foregroundStyle(.white.opacity(0.75))
+          .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [4, 4]))
+          .interpolationMethod(.catmullRom)
+      }
+      .chartXAxis(.hidden).chartYAxis(.hidden)
+      .frame(height: 92)
+      HStack {
+        Label("Live connection", systemImage: "checkmark.circle.fill").foregroundStyle(.white.opacity(0.8))
+        Spacer()
+        Text("Updates every 2.5 sec").foregroundStyle(.white.opacity(0.65))
+      }.font(.caption2)
+    }
+    .padding(20)
+    .background(LinearGradient(colors: [Color(red: 0.10, green: 0.33, blue: 0.65), Color(red: 0.10, green: 0.19, blue: 0.36), Color(red: 0.08, green: 0.14, blue: 0.26)], startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+    .overlay(alignment: .topTrailing) {
+      Circle().fill(.white.opacity(0.045)).frame(width: 155, height: 155).blur(radius: 1).offset(x: 45, y: -65).allowsHitTesting(false)
+    }
+  }
+
+  private var devicesPreview: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack {
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Network devices").font(.headline).foregroundStyle(.white)
+          Text("Your busiest connected clients").font(.caption).foregroundStyle(AppPalette.muted)
+        }
+        Spacer()
+        Text("\(connectedCount) ONLINE").font(.system(size: 10, weight: .bold)).foregroundStyle(AppPalette.green)
+      }
+      ForEach(model.snap.devices.filter { d in !model.blocked.contains(where: { $0.mac == d.mac }) }.prefix(4)) { device in
+        HStack(spacing: 12) {
+          Image(systemName: device.icon)
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(AppPalette.cyan)
+            .frame(width: 40, height: 40)
+            .background(AppPalette.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 13))
+          VStack(alignment: .leading, spacing: 3) {
+            Text(model.nicknames[device.mac] ?? device.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            Text("\(device.ip) · \(device.link)").font(.caption2).foregroundStyle(AppPalette.muted)
+          }
+          Spacer()
+          VStack(alignment: .trailing, spacing: 3) {
+            Text(device.downloadMbps.map { String(format: "%.1f Mbps", $0) } ?? "—")
+              .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+            Text("download").font(.system(size: 9)).foregroundStyle(AppPalette.muted)
+          }
+        }
+        .padding(.vertical, 5)
+      }
+      if model.snap.devices.isEmpty {
+        Text("Your connected devices will appear here.").font(.caption).foregroundStyle(AppPalette.muted)
+      }
+    }
+    .padding(17)
+    .background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+  }
+
+  private var routerHealth: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Text("Router health").font(.headline).foregroundStyle(.white)
+      HStack(spacing: 10) {
+        healthMetric("CPU", value: model.snap.cpu.map { "\(Int($0))%" } ?? "—", icon: "cpu")
+        healthMetric("Memory", value: model.snap.mem.map { "\(Int($0))%" } ?? "—", icon: "memorychip")
+        healthMetric("Temperature", value: model.snap.temp.map { String(format: "%.0f°", $0) } ?? "—", icon: "thermometer")
+      }
+    }
+    .padding(17)
+    .background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+  }
+
+  private func speedMetric(_ title: String, value: Double, icon: String, tint: Color) -> some View {
+    HStack(spacing: 8) {
+      Image(systemName: icon).foregroundStyle(tint).font(.headline)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(title).font(.caption2).foregroundStyle(.white.opacity(0.68))
+        Text(String(format: "%.1f Mbps", value)).font(.subheadline.weight(.bold).monospacedDigit()).foregroundStyle(.white)
       }
     }
   }
-  private func speed(_ title: String, _ value: Double, _ icon: String) -> some View {
-    VStack(alignment: .leading) {
-      Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
-      Text(String(format: "%.1f", value)).font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit() + Text(" Mbps").font(.footnote)
+
+  private func statCard(_ title: String, value: String, detail: String, icon: String, tint: Color) -> some View {
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Image(systemName: icon).foregroundStyle(tint)
+        Spacer()
+        Circle().fill(tint.opacity(0.18)).frame(width: 26, height: 26).overlay(Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .bold)).foregroundStyle(tint))
+      }
+      Text(value).font(.system(size: 25, weight: .bold, design: .rounded)).foregroundStyle(.white).monospacedDigit()
+      Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+      Text(detail).font(.caption2).foregroundStyle(AppPalette.muted)
+    }
+    .padding(15)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
+  }
+
+  private func healthMetric(_ title: String, value: String, icon: String) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Image(systemName: icon).foregroundStyle(AppPalette.cyan)
+      Text(value).font(.headline.monospacedDigit()).foregroundStyle(.white)
+      Text(title).font(.caption2).foregroundStyle(AppPalette.muted)
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .padding(12)
+    .background(AppPalette.panelAlt, in: RoundedRectangle(cornerRadius: 15))
+  }
+}
+
+struct DevicesView: View {
+  @Environment(AppModel.self) private var model
+  @State private var search = ""
+  @State private var selected: Device?
+
+  private var allDevices: [Device] {
+    var merged = model.snap.devices
+    for blocked in model.blocked where !merged.contains(where: { $0.mac == blocked.mac }) { merged.append(blocked) }
+    return merged.filter { device in
+      search.isEmpty || "\(model.nicknames[device.mac] ?? device.name) \(device.ip) \(device.mac)".localizedCaseInsensitiveContains(search)
+    }
+  }
+
+  var body: some View {
+    NavigationStack {
+      ScrollView(showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 16) {
+          HStack {
+            VStack(alignment: .leading, spacing: 4) {
+              Eyebrow(title: "NETWORK CONTROL")
+              Text("Devices").font(.system(size: 31, weight: .bold, design: .rounded)).foregroundStyle(.white)
+            }
+            Spacer()
+            Text("\(model.snap.devices.count) online").font(.caption.weight(.semibold)).foregroundStyle(AppPalette.green)
+          }
+          HStack(spacing: 10) {
+            Image(systemName: "magnifyingglass").foregroundStyle(AppPalette.muted)
+            TextField("Search name, IP or MAC", text: $search).textInputAutocapitalization(.never).autocorrectionDisabled()
+          }
+          .padding(13)
+          .background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+          HStack(spacing: 10) {
+            summaryChip("Online", value: "\(model.snap.devices.filter { d in !model.blocked.contains(where: { $0.mac == d.mac }) }.count)", tint: AppPalette.green)
+            summaryChip("Blocked", value: "\(model.blocked.count)", tint: AppPalette.red)
+            summaryChip("Wi-Fi", value: "\(model.snap.devices.filter { $0.downloadBytes != nil }.count)", tint: AppPalette.cyan)
+          }
+          VStack(spacing: 10) {
+            ForEach(allDevices) { device in
+              deviceCard(device)
+            }
+          }
+          if allDevices.isEmpty {
+            PremiumPanel {
+              VStack(spacing: 8) {
+                Image(systemName: "network").font(.largeTitle).foregroundStyle(AppPalette.muted)
+                Text("No devices found").font(.headline).foregroundStyle(.white)
+                Text("Devices appear here when the router reports them.").font(.caption).foregroundStyle(AppPalette.muted)
+              }.frame(maxWidth: .infinity).padding(.vertical, 12)
+            }
+          }
+          Text("Per-device traffic counters are supplied by the router for Wi-Fi clients. Wired clients show identity and connection status; the F6600P reports wired usage by LAN port.")
+            .font(.caption2).foregroundStyle(AppPalette.muted).padding(.horizontal, 3)
+        }
+        .padding(18)
+      }
+      .background(AppPalette.background.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+      .sheet(item: $selected) { DeviceDetailView(device: $0) }
+    }
+  }
+
+  private func summaryChip(_ title: String, value: String, tint: Color) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Text(value).font(.title3.bold().monospacedDigit()).foregroundStyle(.white)
+      Text(title).font(.caption2).foregroundStyle(tint)
+    }.frame(maxWidth: .infinity, alignment: .leading).padding(12).background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 14))
+  }
+
+  private func deviceCard(_ device: Device) -> some View {
+    let blocked = model.blocked.contains { $0.mac == device.mac }
+    return Button { selected = device } label: {
+      HStack(spacing: 12) {
+        Image(systemName: blocked ? "hand.raised.fill" : device.icon)
+          .font(.system(size: 18, weight: .semibold))
+          .foregroundStyle(blocked ? AppPalette.red : AppPalette.cyan)
+          .frame(width: 46, height: 46)
+          .background((blocked ? AppPalette.red : AppPalette.blue).opacity(0.13), in: RoundedRectangle(cornerRadius: 15))
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 7) {
+            Text(model.nicknames[device.mac] ?? device.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            if model.allowed.contains(device.mac) { Image(systemName: "star.fill").font(.caption2).foregroundStyle(AppPalette.orange) }
+          }
+          Text(device.ip.isEmpty ? device.mac : "\(device.ip) · \(device.mac)")
+            .font(.caption2.monospaced()).foregroundStyle(AppPalette.muted).lineLimit(1)
+          Text(blocked ? "Internet blocked" : "\(device.link) · Connected")
+            .font(.caption2.weight(.medium)).foregroundStyle(blocked ? AppPalette.red : AppPalette.green)
+        }
+        Spacer(minLength: 5)
+        VStack(alignment: .trailing, spacing: 3) {
+          Text(device.downloadMbps.map { String(format: "%.1f", $0) } ?? "—")
+            .font(.subheadline.bold().monospacedDigit()).foregroundStyle(.white)
+          Text("Mbps ↓").font(.system(size: 9)).foregroundStyle(AppPalette.muted)
+          Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold)).foregroundStyle(AppPalette.muted)
+        }
+      }
+      .padding(13)
+      .background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+    .buttonStyle(.plain)
+    .contextMenu {
+      Button(blocked ? "Unblock Internet" : "Block Internet", systemImage: blocked ? "checkmark.circle" : "hand.raised", role: blocked ? nil : .destructive) {
+        Task { await model.setBlocked(device, !blocked) }
+      }
+      Button("Rename device", systemImage: "pencil") { selected = device }
     }
   }
 }
-struct DevicesView: View {
+
+private struct DeviceDetailView: View {
   @Environment(AppModel.self) private var model
-  @State private var editing: Device?
-  @State private var nick = ""
-  @State private var search = ""
+  @Environment(\.dismiss) private var dismiss
+  let device: Device
+  @State private var nickname = ""
+
+  private var isBlocked: Bool { model.blocked.contains { $0.mac == device.mac } }
+
   var body: some View {
-    let online = model.snap.devices.filter { d in !model.blocked.contains { $0.mac == d.mac } }
     NavigationStack {
-      List {
-        if let e = model.error { Text(e).foregroundStyle(.red) }
-        Section {
-          Text("Live traffic and connection totals are available for Wi-Fi clients. Wired devices currently show identity only; the router exposes wired traffic by LAN port, not per device.")
-            .font(.caption).foregroundStyle(.secondary)
-        }
-        let all = (online + model.blocked).filter { d in search.isEmpty || "\(model.nicknames[d.mac] ?? d.name) \(d.ip) \(d.mac)".localizedCaseInsensitiveContains(search) }
-        let groups = Dictionary(grouping: all, by: \.link)
-        ForEach(groups.keys.sorted(), id: \.self) { group in
-         Section("\(group) · \(groups[group]?.count ?? 0)") {
-          // strongest signal first
-          ForEach((groups[group] ?? []).sorted { ($0.rssi ?? -999) > ($1.rssi ?? -999) }) { d in
-            row(d)
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          VStack(spacing: 10) {
+            Image(systemName: device.icon).font(.system(size: 36)).foregroundStyle(AppPalette.cyan)
+              .frame(width: 82, height: 82).background(AppPalette.blue.opacity(0.16), in: RoundedRectangle(cornerRadius: 25))
+            Text(model.nicknames[device.mac] ?? device.name).font(.title2.bold()).foregroundStyle(.white)
+            Text(device.mac).font(.caption.monospaced()).foregroundStyle(AppPalette.muted)
+            Text(isBlocked ? "Internet access blocked" : "Connected to your network")
+              .font(.caption.weight(.semibold)).foregroundStyle(isBlocked ? AppPalette.red : AppPalette.green)
           }
-         }
-        }
-      }
-      .searchable(text: $search)
-      .navigationTitle("Devices")
-      .alert("Nickname", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
-        TextField("Name", text: $nick)
-        Button("Save") { if let d = editing { model.nicknames[d.mac] = nick.isEmpty ? nil : nick } }
-        Button("Cancel", role: .cancel) {}
-      }
-    }
-  }
-  private func formattedBytes(_ value: UInt64) -> String {
-    ByteCountFormatter.string(fromByteCount: Int64(clamping: value), countStyle: .file)
-  }
-  private func row(_ d: Device) -> some View {
-          let isBlocked = model.blocked.contains { $0.mac == d.mac }
-          return HStack {
-            Image(systemName: isBlocked ? "snowflake" : d.icon).frame(width: 30)
-            VStack(alignment: .leading, spacing: 3) {
-              Text(model.nicknames[d.mac] ?? d.name)
-              Text("\(d.ip) · \(d.mac)\(d.rssi.map { " · \($0) dBm" } ?? "")").font(.caption).foregroundStyle(.secondary)
-              if d.downloadBytes != nil || d.uploadBytes != nil {
-                if let down = d.downloadMbps, let up = d.uploadMbps {
-                  Text(String(format: "↓ %.2f Mbps  ↑ %.2f Mbps", down, up))
-                    .font(.caption.monospacedDigit()).foregroundStyle(.primary)
-                } else {
-                  Text("Measuring live traffic…").font(.caption).foregroundStyle(.secondary)
-                }
-                if let down = d.downloadBytes, let up = d.uploadBytes {
-                  Text("Since Wi-Fi connection: ↓ \(formattedBytes(down)) · ↑ \(formattedBytes(up))")
-                    .font(.caption2).foregroundStyle(.secondary)
-                }
+          .frame(maxWidth: .infinity).padding(22).background(AppPalette.panel, in: RoundedRectangle(cornerRadius: 22))
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 12) {
+              Eyebrow(title: "DEVICE ACTIVITY")
+              HStack {
+                deviceValue("Download", value: device.downloadMbps.map { String(format: "%.2f Mbps", $0) } ?? "Unavailable", icon: "arrow.down")
+                Spacer()
+                deviceValue("Upload", value: device.uploadMbps.map { String(format: "%.2f Mbps", $0) } ?? "Unavailable", icon: "arrow.up")
               }
+              if let down = device.downloadBytes, let up = device.uploadBytes {
+                Divider().overlay(.white.opacity(0.08))
+                LabeledContent("Downloaded", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: down), countStyle: .file))
+                LabeledContent("Uploaded", value: ByteCountFormatter.string(fromByteCount: Int64(clamping: up), countStyle: .file))
+              }
+              LabeledContent("IP address", value: device.ip.isEmpty ? "—" : device.ip)
+              LabeledContent("Connection", value: device.link)
+              if let rssi = device.rssi { LabeledContent("Signal", value: "\(rssi) dBm") }
+            }.foregroundStyle(.white)
+          }
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 10) {
+              Eyebrow(title: "PERSONALIZE")
+              TextField("Device name", text: $nickname)
+                .padding(13).background(AppPalette.background, in: RoundedRectangle(cornerRadius: 12))
+              Button("Save name") {
+                model.nicknames[device.mac] = nickname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : nickname
+              }.buttonStyle(.bordered).tint(AppPalette.cyan)
             }
-            Spacer()
-            if model.allowed.contains(d.mac) { Image(systemName: "star.fill").foregroundStyle(.yellow) }
-            if let r = d.rssi {
-              // some firmware reports positive or zero values; only dBm is meaningful
-              if r < 0 { Image(systemName: "cellularbars", variableValue: r > -55 ? 1 : r > -67 ? 0.75 : r > -75 ? 0.5 : 0.25).foregroundStyle(r > -67 ? .green : r > -75 ? .orange : .red) }
-            }
           }
-          .onTapGesture { nick = model.nicknames[d.mac] ?? d.name; editing = d }
-          .swipeActions(edge: .trailing) {
-            Button(isBlocked ? "Unfreeze" : "Freeze") { Task { await model.setBlocked(d, !isBlocked) } }.tint(isBlocked ? .green : .red)
+          Button {
+            Task { await model.setBlocked(device, !isBlocked); dismiss() }
+          } label: {
+            Label(isBlocked ? "Restore Internet Access" : "Block Internet Access", systemImage: isBlocked ? "checkmark.circle.fill" : "hand.raised.fill")
+              .font(.headline).frame(maxWidth: .infinity).padding(15)
           }
-          .swipeActions(edge: .leading) {
-            Button("Whitelist") { model.allowed.formSymmetricDifference([d.mac]) }.tint(.yellow)
-          }
+          .buttonStyle(.borderedProminent)
+          .tint(isBlocked ? AppPalette.green : AppPalette.red)
+        }.padding(18)
+      }
+      .background(AppPalette.background.ignoresSafeArea())
+      .navigationTitle("Device")
+      .navigationBarTitleDisplayMode(.inline)
+      .toolbar { ToolbarItem(placement: .topBarTrailing) { Button("Done") { dismiss() } } }
+      .onAppear { nickname = model.nicknames[device.mac] ?? device.name }
+    }
+    .preferredColorScheme(.dark)
+  }
+
+  private func deviceValue(_ title: String, value: String, icon: String) -> some View {
+    VStack(alignment: .leading, spacing: 5) {
+      Label(title, systemImage: icon).font(.caption).foregroundStyle(AppPalette.muted)
+      Text(value).font(.subheadline.bold().monospacedDigit()).foregroundStyle(.white)
+    }
   }
 }
 
 struct WiFiView: View {
   @Environment(AppModel.self) private var model
-  private func stateText(_ enabled: Bool?) -> String {
-    guard let enabled else { return "Status not reported" }
-    return enabled ? "Enabled" : "Disabled"
-  }
+  @State private var pendingBand = ""
+  @State private var pendingChannel = ""
+  @State private var confirmChannelChange = false
+
   var body: some View {
     NavigationStack {
-      List {
-        if model.wifiLoading && model.wifi == nil {
-          HStack { Spacer(); ProgressView("Reading router Wi-Fi settings…"); Spacer() }
-        }
-        if let error = model.wifiError {
-          Section("Could not read Wi-Fi settings") {
-            Text(error).foregroundStyle(.red)
+      ScrollView(showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 16) {
+          HStack {
+            VStack(alignment: .leading, spacing: 4) {
+              Eyebrow(title: "WIRELESS INTELLIGENCE")
+              Text("Wi-Fi").font(.system(size: 31, weight: .bold, design: .rounded)).foregroundStyle(.white)
+            }
+            Spacer()
+            Button {
+              Task { await model.scanWiFi() }
+            } label: {
+              HStack(spacing: 7) {
+                if model.wifiScanLoading { ProgressView().tint(.white) }
+                else { Image(systemName: "waveform.path.ecg") }
+                Text(model.wifiScanLoading ? "Scanning" : "Scan")
+              }.font(.subheadline.weight(.semibold)).padding(.horizontal, 14).padding(.vertical, 11)
+                .background(AppPalette.blue, in: Capsule()).foregroundStyle(.white)
+            }.disabled(model.wifiScanLoading)
           }
-        }
-        if let config = model.wifi {
-          Section("Wireless radios") {
-            ForEach(config.radios) { radio in
-              VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                  Text(radio.band).font(.headline)
-                  Spacer()
-                  Text(stateText(radio.enabled))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(radio.enabled == true ? .green : radio.enabled == false ? .red : .secondary)
+          if let error = model.wifiScanError ?? model.channelError {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+              .font(.caption).foregroundStyle(AppPalette.orange)
+              .padding(13).frame(maxWidth: .infinity, alignment: .leading)
+              .background(AppPalette.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+          }
+          channelAdvice(band: "2.4 GHz")
+          channelAdvice(band: "5 GHz")
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 12) {
+              HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text("Nearby networks").font(.headline).foregroundStyle(.white)
+                  Text("Signal and channel overlap detected by your router").font(.caption).foregroundStyle(AppPalette.muted)
                 }
-                HStack(spacing: 14) {
-                  Label("Channel \(radio.channel)", systemImage: "dot.radiowaves.left.and.right")
-                  Label(radio.channelWidth, systemImage: "arrow.left.and.right")
-                }.font(.caption).foregroundStyle(.secondary)
-                Text(radio.standard).font(.caption).foregroundStyle(.secondary)
-              }.padding(.vertical, 4)
+                Spacer()
+                Text("\(model.wifiNeighbors.count)").font(.title2.bold().monospacedDigit()).foregroundStyle(AppPalette.cyan)
+              }
+              if model.wifiNeighbors.isEmpty {
+                Text("Run a scan to inspect nearby networks and compare channel occupancy.")
+                  .font(.caption).foregroundStyle(AppPalette.muted).padding(.vertical, 10)
+              } else {
+                ForEach(model.wifiNeighbors.sorted { ($0.channel ?? 999) < ($1.channel ?? 999) }) { neighbor in
+                  HStack(spacing: 10) {
+                    Image(systemName: "wifi").foregroundStyle(AppPalette.cyan).frame(width: 26)
+                    VStack(alignment: .leading, spacing: 3) {
+                      Text(neighbor.ssid.isEmpty ? "Hidden network" : neighbor.ssid).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                      Text("\(neighbor.band) · Channel \(neighbor.channel.map(String.init) ?? "—") · Signal \(neighbor.signal)")
+                        .font(.caption2).foregroundStyle(AppPalette.muted)
+                    }
+                    Spacer()
+                  }.padding(.vertical, 5)
+                }
+              }
             }
           }
-          Section("Wi-Fi networks") {
-            ForEach(config.networks) { network in
-              VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                  Text(network.ssid).font(.headline)
-                  Spacer()
-                  Text(stateText(network.enabled))
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(network.enabled == true ? .green : network.enabled == false ? .red : .secondary)
-                }
-                HStack(spacing: 12) {
-                  Text(network.band)
-                  Text(network.security)
-                  if network.hidden == true { Label("Hidden", systemImage: "eye.slash") }
-                }.font(.caption).foregroundStyle(.secondary)
-                if let count = network.associatedClients {
-                  Text("\(count) connected client\(count == 1 ? "" : "s")")
-                    .font(.caption2).foregroundStyle(.secondary)
-                }
-              }.padding(.vertical, 4)
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 8) {
+              Label("How recommendations work", systemImage: "info.circle").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+              Text("The scan estimates interference from nearby networks, their channels and reported signal levels. It does not measure airtime utilization or internet speed. A channel with fewer strong overlapping networks is usually a better candidate.")
+                .font(.caption).foregroundStyle(AppPalette.muted)
             }
           }
-        } else if !model.wifiLoading && model.wifiError == nil {
-          Section {
-            Text("Wi-Fi settings have not been loaded yet.")
-              .foregroundStyle(.secondary)
-          }
+          wifiNetworks
         }
-        Section {
-          Text("This screen reads settings from the router. It does not expose or store Wi-Fi passwords, and changes are not enabled here yet.")
-            .font(.caption).foregroundStyle(.secondary)
-        }
+        .padding(18)
       }
-      .navigationTitle("Wi-Fi")
-      .toolbar {
-        ToolbarItem(placement: .topBarTrailing) {
-          Button {
-            Task { await model.refreshWiFi() }
-          } label: {
-            if model.wifiLoading { ProgressView() }
-            else { Label("Refresh", systemImage: "arrow.clockwise") }
-          }.disabled(model.wifiLoading)
+      .background(AppPalette.background.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+      .confirmationDialog("Apply channel change?", isPresented: $confirmChannelChange, titleVisibility: .visible) {
+        Button("Apply Channel \(pendingChannel)") {
+          Task { await model.applyWiFiChannel(pendingBand, pendingChannel) }
         }
+        Button("Cancel", role: .cancel) {}
+      } message: {
+        Text("Changing a channel can briefly interrupt Wi-Fi connections. The router setting will be read back after applying.")
       }
       .task {
-        if model.wifi == nil && !model.wifiLoading { await model.refreshWiFi() }
+        if model.wifi == nil { await model.refreshWiFi() }
+      }
+    }
+  }
+
+  private var wifiNetworks: some View {
+    PremiumPanel {
+      VStack(alignment: .leading, spacing: 10) {
+        Text("Your Wi-Fi networks").font(.headline).foregroundStyle(.white)
+        if let config = model.wifi, !config.networks.isEmpty {
+          ForEach(config.networks) { network in
+            HStack {
+              Image(systemName: "wifi").foregroundStyle(AppPalette.cyan)
+              VStack(alignment: .leading, spacing: 2) {
+                Text(network.ssid).font(.subheadline.weight(.medium)).foregroundStyle(.white)
+                Text("\(network.band) · \(network.security)").font(.caption2).foregroundStyle(AppPalette.muted)
+              }
+              Spacer()
+              Circle().fill(network.enabled == false ? AppPalette.red : AppPalette.green).frame(width: 7, height: 7)
+            }.padding(.vertical, 5)
+          }
+        } else {
+          Text("Wi-Fi network details are not available from the router.").font(.caption).foregroundStyle(AppPalette.muted)
+        }
+      }
+    }
+  }
+
+  private func channelAdvice(band: String) -> some View {
+    let recommendation = recommendedChannel(for: band)
+    let radio = model.wifi?.radios.first(where: { $0.band == band })
+    let neighbors = model.wifiNeighbors.filter { $0.band == band && $0.channel != nil }
+    return PremiumPanel {
+      VStack(alignment: .leading, spacing: 13) {
+        HStack {
+          VStack(alignment: .leading, spacing: 3) {
+            Text(band).font(.headline).foregroundStyle(.white)
+            Text("\(neighbors.count) nearby networks detected").font(.caption).foregroundStyle(AppPalette.muted)
+          }
+          Spacer()
+          Image(systemName: "antenna.radiowaves.left.and.right").font(.title2).foregroundStyle(AppPalette.cyan)
+        }
+        HStack(alignment: .center) {
+          VStack(alignment: .leading, spacing: 4) {
+            Eyebrow(title: "RECOMMENDED CHANNEL")
+            if let recommendation {
+              Text("Channel \(recommendation)").font(.system(size: 29, weight: .bold, design: .rounded)).foregroundStyle(AppPalette.green)
+              Text("Current: \(radio?.channel ?? "not reported")").font(.caption).foregroundStyle(AppPalette.muted)
+            } else {
+              Text("Run a scan").font(.title3.bold()).foregroundStyle(.white)
+              Text("No channel comparison available yet").font(.caption).foregroundStyle(AppPalette.muted)
+            }
+          }
+          Spacer()
+          if let recommendation {
+            Button {
+              pendingBand = band
+              pendingChannel = String(recommendation)
+              confirmChannelChange = true
+            } label: {
+              if model.channelChanging { ProgressView().tint(.white) }
+              else { Label("Apply", systemImage: "arrow.right") }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(AppPalette.blue)
+            .disabled(model.channelChanging || radio?.channel == String(recommendation))
+          }
+        }
+        if let recommendation, let radio, radio.channel == String(recommendation) {
+          Label("Your router is already using the suggested channel.", systemImage: "checkmark.circle.fill")
+            .font(.caption).foregroundStyle(AppPalette.green)
+        }
+        if !neighbors.isEmpty {
+          Text("Channel pressure").font(.caption.weight(.semibold)).foregroundStyle(AppPalette.muted)
+          HStack(alignment: .bottom, spacing: 6) {
+            ForEach(candidateChannels(for: band), id: \.self) { channel in
+              let value = channelScore(channel, band: band)
+              VStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 5)
+                  .fill(channel == recommendation ? AppPalette.green : AppPalette.blue.opacity(0.65))
+                  .frame(height: max(8, CGFloat(value / 100) * 54))
+                Text("\(channel)").font(.system(size: 10, weight: .semibold)).foregroundStyle(AppPalette.muted)
+              }.frame(maxWidth: .infinity, alignment: .bottom)
+            }
+          }.frame(height: 82, alignment: .bottom)
+          Text("Lower bars indicate fewer or weaker overlapping networks in this scan.")
+            .font(.caption2).foregroundStyle(AppPalette.muted)
+        }
+      }
+    }
+  }
+
+  private func candidateChannels(for band: String) -> [Int] {
+    let allowed = model.wifi?.radios.first(where: { $0.band == band })?.availableChannels ?? []
+    if !allowed.isEmpty { return allowed }
+    if band == "2.4 GHz" { return [1, 6, 11] }
+    return Array(Set(model.wifiNeighbors.filter { $0.band == band }.compactMap(\.channel))).sorted()
+  }
+
+  private func strength(_ raw: String) -> Double {
+    guard let value = Double(raw) else { return 20 }
+    if value < 0 { return min(100, max(1, 100 + value)) }
+    return min(100, max(1, value))
+  }
+
+  private func channelScore(_ channel: Int, band: String) -> Double {
+    model.wifiNeighbors.filter { $0.band == band }.reduce(0.0) { total, network in
+      guard let neighborChannel = network.channel else { return total }
+      let distance = abs(neighborChannel - channel)
+      if band == "2.4 GHz" {
+        guard distance <= 4 else { return total }
+        return total + strength(network.signal) * Double(5 - distance) / 5
+      }
+      return total + (distance == 0 ? strength(network.signal) : 0)
+    }
+  }
+
+  private func recommendedChannel(for band: String) -> Int? {
+    let candidates = candidateChannels(for: band)
+    guard !candidates.isEmpty, model.wifiNeighbors.contains(where: { $0.band == band && $0.channel != nil }) else { return nil }
+    return candidates.min { channelScore($0, band: band) < channelScore($1, band: band) }
+  }
+}
+
+struct QoSView: View {
+  @Environment(AppModel.self) private var model
+  private var allRules: [QoSRule] { model.qos.queues + model.qos.policers + model.qos.shapers }
+
+  var body: some View {
+    NavigationStack {
+      ScrollView(showsIndicators: false) {
+        VStack(alignment: .leading, spacing: 16) {
+          HStack {
+            VStack(alignment: .leading, spacing: 4) {
+              Eyebrow(title: "TRAFFIC MANAGEMENT")
+              Text("QoS").font(.system(size: 31, weight: .bold, design: .rounded)).foregroundStyle(.white)
+            }
+            Spacer()
+            Button { Task { await model.refreshQoS() } } label: {
+              Image(systemName: model.qosLoading ? "hourglass" : "arrow.clockwise")
+                .font(.headline).foregroundStyle(.white).padding(12).background(AppPalette.panelAlt, in: Circle())
+            }.disabled(model.qosLoading)
+          }
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 10) {
+              HStack {
+                Image(systemName: "slider.horizontal.3").font(.title2).foregroundStyle(AppPalette.cyan)
+                Spacer()
+                Text(model.qos.isAvailable ? "CONFIGURATION FOUND" : "CHECKING FIRMWARE")
+                  .font(.system(size: 9, weight: .bold)).tracking(0.8)
+                  .foregroundStyle(model.qos.isAvailable ? AppPalette.green : AppPalette.orange)
+              }
+              Text("Quality of Service").font(.title2.bold()).foregroundStyle(.white)
+              Text("Queues decide traffic priority. Shapers control interface throughput. Policers enforce rate policies where the firmware connects them to a traffic class.")
+                .font(.caption).foregroundStyle(AppPalette.muted)
+              HStack(spacing: 8) {
+                countBadge("Queues", model.qos.queues.count)
+                countBadge("Policers", model.qos.policers.count)
+                countBadge("Shapers", model.qos.shapers.count)
+              }
+            }
+          }
+          if model.qosLoading && allRules.isEmpty {
+            HStack { Spacer(); ProgressView("Reading QoS configuration…"); Spacer() }.padding(20)
+          }
+          if let error = model.qosError {
+            Text(error).font(.caption).foregroundStyle(AppPalette.orange)
+          }
+          ruleSection("Traffic queues", subtitle: "Priority and scheduling", icon: "list.number", rules: model.qos.queues)
+          ruleSection("Policers", subtitle: "Committed and peak rates", icon: "gauge.with.dots.needle.67percent", rules: model.qos.policers)
+          ruleSection("Traffic shapers", subtitle: "Interface rate shaping", icon: "speedometer", rules: model.qos.shapers)
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 8) {
+              Label("Per-device speed limits", systemImage: "person.crop.square").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+              Text("A true per-device cap needs a QoS classifier linked to that device's MAC or IP. The currently documented F6600P QoS objects expose queues, policers and shapers, but do not yet establish that device-to-rule mapping. The app will not pretend a WAN-wide limit is a device limit.")
+                .font(.caption).foregroundStyle(AppPalette.muted)
+            }
+          }
+          if !model.qos.unavailable.isEmpty {
+            PremiumPanel {
+              VStack(alignment: .leading, spacing: 6) {
+                Text("Firmware notes").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                ForEach(model.qos.unavailable, id: \.self) { note in
+                  Text(note).font(.caption2).foregroundStyle(AppPalette.orange)
+                }
+              }
+            }
+          }
+          if !model.qos.isAvailable && !model.qosLoading {
+            Text("No readable QoS objects were returned. This can mean QoS is disabled or the ISP firmware does not expose these handlers.")
+              .font(.caption).foregroundStyle(AppPalette.muted)
+          }
+        }.padding(18)
+      }
+      .background(AppPalette.background.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
+      .task { if allRules.isEmpty { await model.refreshQoS() } }
+    }
+  }
+
+  private func countBadge(_ title: String, _ count: Int) -> some View {
+    VStack(spacing: 3) {
+      Text("\(count)").font(.title3.bold().monospacedDigit()).foregroundStyle(.white)
+      Text(title).font(.system(size: 9, weight: .medium)).foregroundStyle(AppPalette.muted)
+    }
+    .frame(maxWidth: .infinity).padding(.vertical, 9).background(AppPalette.panelAlt, in: RoundedRectangle(cornerRadius: 12))
+  }
+
+  private func ruleSection(_ title: String, subtitle: String, icon: String, rules: [QoSRule]) -> some View {
+    PremiumPanel {
+      VStack(alignment: .leading, spacing: 11) {
+        HStack(spacing: 9) {
+          Image(systemName: icon).foregroundStyle(AppPalette.cyan)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.headline).foregroundStyle(.white)
+            Text(subtitle).font(.caption2).foregroundStyle(AppPalette.muted)
+          }
+        }
+        if rules.isEmpty {
+          Text("No entries reported by the router.").font(.caption).foregroundStyle(AppPalette.muted).padding(.vertical, 5)
+        } else {
+          ForEach(rules) { rule in
+            VStack(alignment: .leading, spacing: 5) {
+              HStack {
+                Text(rule.name).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                Spacer()
+                Text(rule.enabled == true ? "Enabled" : rule.enabled == false ? "Disabled" : "Status unknown")
+                  .font(.system(size: 9, weight: .bold))
+                  .foregroundStyle(rule.enabled == true ? AppPalette.green : AppPalette.muted)
+              }
+              Text(rule.details).font(.caption2).foregroundStyle(AppPalette.muted)
+            }.padding(.vertical, 5)
+          }
+        }
       }
     }
   }
@@ -271,35 +841,142 @@ struct WiFiView: View {
 struct FiberHealthView: View {
   @Environment(AppModel.self) private var model
   var body: some View {
-    let s = model.snap
-    let status: (String, Color) = s.los ? ("LOS: no light", .red) : s.rx.map { $0 < -27 ? ("Critical", .red) : $0 < -25 ? ("Warning", .orange) : $0 > -8 ? ("Too strong", .orange) : ("Healthy", .green) } ?? ("No data", .gray)
-    List {
-      if let rx = s.rx { Dial(title: "RX power", value: rx, range: -35 ... -5, unit: "dBm", color: status.1) }
-      LabeledContent("Status") { Text(status.0).foregroundStyle(status.1) }
-      LabeledContent("TX power", value: s.tx.map { String(format: "%.1f dBm", $0) } ?? "–")
-      LabeledContent("Module temperature", value: s.temp.map { String(format: "%.0f °C", $0) } ?? "–")
+    let snapshot = model.snap
+    let state: (String, Color) = snapshot.los ? ("Loss of signal", AppPalette.red) :
+      snapshot.rx.map { $0 < -27 ? ("Critical", AppPalette.red) : $0 < -25 ? ("Warning", AppPalette.orange) : $0 > -8 ? ("Too strong", AppPalette.orange) : ("Healthy", AppPalette.green) } ?? ("No data", AppPalette.muted)
+    return ScrollView {
+      VStack(alignment: .leading, spacing: 15) {
+        Eyebrow(title: "OPTICAL DIAGNOSTICS")
+        Text("Fiber health").font(.system(size: 30, weight: .bold, design: .rounded)).foregroundStyle(.white)
+        PremiumPanel {
+          VStack(alignment: .leading, spacing: 12) {
+            Text("Optical receive power").font(.headline).foregroundStyle(.white)
+            Text(snapshot.rx.map { String(format: "%.2f dBm", $0) } ?? "—")
+              .font(.system(size: 36, weight: .bold, design: .rounded)).foregroundStyle(state.1)
+            Text(state.0).font(.subheadline.weight(.semibold)).foregroundStyle(state.1)
+            if let rx = snapshot.rx {
+              Gauge(value: min(max(rx, -35), -5), in: -35 ... -5) { Text("RX") }
+                .tint(state.1).gaugeStyle(.linearCapacity)
+            }
+          }
+        }
+        PremiumPanel {
+          VStack(spacing: 12) {
+            LabeledContent("Transmit power", value: snapshot.tx.map { String(format: "%.2f dBm", $0) } ?? "—")
+            Divider().overlay(.white.opacity(0.08))
+            LabeledContent("Module temperature", value: snapshot.temp.map { String(format: "%.0f °C", $0) } ?? "—")
+            Divider().overlay(.white.opacity(0.08))
+            LabeledContent("CPU usage", value: snapshot.cpu.map { "\(Int($0))%" } ?? "—")
+            Divider().overlay(.white.opacity(0.08))
+            LabeledContent("Memory usage", value: snapshot.mem.map { "\(Int($0))%" } ?? "—")
+          }.foregroundStyle(.white)
+        }
+      }.padding(18)
+    }
+    .background(AppPalette.background.ignoresSafeArea())
+  }
+}
+
+struct SettingsView: View {
+  @Environment(AppModel.self) private var model
+  @State private var confirmReboot = false
+
+  var body: some View {
+    @Bindable var model = model
+    NavigationStack {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 16) {
+          Eyebrow(title: "ROUTER PREFERENCES")
+          Text("Settings").font(.system(size: 31, weight: .bold, design: .rounded)).foregroundStyle(.white)
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 14) {
+              Toggle(isOn: $model.paused) {
+                VStack(alignment: .leading, spacing: 3) {
+                  Text("Pause live monitoring").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                  Text("Stops background polling while you use the router's web interface").font(.caption2).foregroundStyle(AppPalette.muted)
+                }
+              }.tint(AppPalette.cyan)
+              Divider().overlay(.white.opacity(0.08))
+              NavigationLink {
+                FiberHealthView()
+              } label: {
+                Label("Fiber and router diagnostics", systemImage: "waveform.path.ecg").foregroundStyle(.white)
+              }
+            }
+          }
+          PremiumPanel {
+            VStack(alignment: .leading, spacing: 12) {
+              Label("Router maintenance", systemImage: "gearshape.2.fill").font(.headline).foregroundStyle(.white)
+              Button(role: .destructive) { confirmReboot = true } label: {
+                Label("Reboot router", systemImage: "power").frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .buttonStyle(.bordered)
+              .tint(AppPalette.red)
+              .confirmationDialog("Reboot the ZTE router?", isPresented: $confirmReboot, titleVisibility: .visible) {
+                Button("Reboot router", role: .destructive) {
+                  Task {
+                    do { try await model.router?.reboot() }
+                    catch { model.error = error.localizedDescription }
+                  }
+                }
+                Button("Cancel", role: .cancel) {}
+              } message: {
+                Text("All connected devices will briefly lose their connection.")
+              }
+            }
+          }
+          Button(role: .destructive) {
+            Task {
+              await model.router?.logout()
+              model.router = nil
+              model.samples = []
+              model.blocked = []
+              model.snap = Snapshot()
+              model.wifi = nil
+              model.wifiError = nil
+              model.wifiNeighbors = []
+              model.wifiScanError = nil
+              model.qos = QoSStatus()
+              model.qosError = nil
+              model.gaming = false
+            }
+          } label: {
+            Label("Disconnect router", systemImage: "rectangle.portrait.and.arrow.right")
+              .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity).padding(14)
+          }
+          .buttonStyle(.bordered)
+          .tint(AppPalette.red)
+        }.padding(18)
+      }
+      .background(AppPalette.background.ignoresSafeArea())
+      .toolbar(.hidden, for: .navigationBar)
     }
   }
 }
-struct SettingsView: View {
-  @Environment(AppModel.self) private var model
-  @State private var confirm = false
-  var body: some View {
-    @Bindable var model = model
-    Form {
-      Toggle("Pause Polling (use the web UI)", isOn: $model.paused)
-      Section("Block request (copy from the router web UI)") {
-        TextField("menuView tag", text: $model.recipe.view)
-        TextField("menuData tag (…_lua.lua)", text: $model.recipe.data)
-        TextField("Block body, use {mac}", text: $model.recipe.block)
-        TextField("Unblock body, use {instid}", text: $model.recipe.unblock)
-      }.textInputAutocapitalization(.never).autocorrectionDisabled()
-      Button("Reboot router", role: .destructive) { confirm = true }
-        .confirmationDialog("Reboot now?", isPresented: $confirm) {
-          Button("Reboot", role: .destructive) { Task { do { try await model.router?.reboot() } catch { model.error = error.localizedDescription } } }
+
+@main struct ZTEMonitorApp: App {
+  @State private var model = AppModel()
+  @Environment(\.scenePhase) private var phase
+  private let notifier = Notifier()
+  init() { UNUserNotificationCenter.current().delegate = notifier }
+  var body: some Scene {
+    WindowGroup {
+      Group {
+        if model.router == nil { LoginView() } else {
+          TabView {
+            DashboardView().tabItem { Label("Home", systemImage: "house.fill") }
+            DevicesView().tabItem { Label("Devices", systemImage: "square.grid.2x2.fill") }
+            WiFiView().tabItem { Label("Wi-Fi", systemImage: "wifi") }
+            QoSView().tabItem { Label("QoS", systemImage: "slider.horizontal.3") }
+            SettingsView().tabItem { Label("More", systemImage: "ellipsis") }
+          }
+          .tint(AppPalette.cyan)
         }
-      Button("Disconnect") {
-        Task { await model.router?.logout(); model.router = nil; model.samples = []; model.blocked = []; model.snap = Snapshot(); model.wifi = nil; model.wifiError = nil; model.gaming = false }
+      }
+      .environment(model)
+      .preferredColorScheme(.dark)
+      .task(id: "\(model.router != nil)\(phase == .background)\(model.paused)") {
+        if phase != .background && !model.paused { await model.poll() }
       }
     }
   }
