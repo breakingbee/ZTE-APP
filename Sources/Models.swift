@@ -1,0 +1,60 @@
+import Foundation
+import Security
+struct Credentials: Codable { var host = "http://192.168.1.1", user = "admin", password = "" }
+struct Device: Identifiable, Hashable {
+  var mac, name, ip, link: String
+  var rssi: Int?
+  var id: String { mac }
+  var icon: String {
+    let n = name.lowercased()
+    if n.contains("iphone") || n.contains("android") { return "iphone" }
+    if n.contains("mac") || n.contains("pc") { return "laptopcomputer" }
+    if n.contains("tv") { return "tv" }
+    if n.contains("playstation") || n.contains("ps5") || n.contains("xbox") { return "gamecontroller" }
+    return "network"
+  }
+}
+struct Snapshot {
+  var devices: [Device] = []
+  var sent = 0.0, received = 0.0   // router side: sent = client download
+  var rx: Double?, tx: Double?, temp: Double?, los = false
+  var cpu: Double?, mem: Double?, uptime: Int?
+}
+struct BlockRecipe: Codable { var view = "", data = "", block = "", unblock = "" }
+protocol RouterAPI: Sendable {
+  func snapshot() async throws -> Snapshot
+  func setBlocked(_ mac: String, _ blocked: Bool, recipe: BlockRecipe) async throws
+  func reboot() async throws
+  func logout() async
+}
+enum Keychain {
+  static let query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: "ztemonitor"]
+  static func save(_ c: Credentials) {
+    SecItemDelete(query as CFDictionary)
+    var q = query
+    q[kSecValueData] = try? JSONEncoder().encode(c)
+    q[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    SecItemAdd(q as CFDictionary, nil)
+  }
+  static func load() -> Credentials? {
+    var q = query, out: CFTypeRef?
+    q[kSecReturnData] = true
+    guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+    return try? JSONDecoder().decode(Credentials.self, from: d)
+  }
+}
+actor MockRouter: RouterAPI {
+  var s = Snapshot(), blocked: Set<String> = []
+  let all = [("AA:01","Breaking iPhone","5 GHz",-48), ("AA:02","MacBook Pro","5 GHz",-61), ("AA:03","Samsung TV","2.4 GHz",-72), ("AA:04","PlayStation 5","LAN1",0), ("AA:05","Unknown","2.4 GHz",-80)]
+  var ticks = 0
+  func snapshot() async throws -> Snapshot {
+    ticks += 1
+    s.sent += .random(in: 2e6...30e6); s.received += .random(in: 2e5...4e6)
+    s.devices = all.prefix(ticks > 5 ? 5 : 4).filter { !blocked.contains($0.0) }.map { Device(mac: $0.0, name: $0.1, ip: "192.168.1.\($0.0.suffix(2))", link: $0.2, rssi: $0.3 == 0 ? nil : $0.3) }
+    s.rx = .random(in: -20 ... -19); s.tx = 2.3; s.temp = 44; s.cpu = .random(in: 8...30); s.mem = 47; s.uptime = 356_000 + ticks * 2
+    return s
+  }
+  func setBlocked(_ mac: String, _ on: Bool, recipe: BlockRecipe) async throws { if on { blocked.insert(mac) } else { blocked.remove(mac) } }
+  func reboot() async throws { ticks = 0 }
+  func logout() async {}
+}

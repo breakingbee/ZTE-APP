@@ -1,0 +1,17 @@
+name: Build IPA
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && xcodegen
+      - run: xcodebuild -project ZTEMonitor.xcodeproj -scheme ZTEMonitor -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || { grep 'error:' build.log | sort -u | head -10 | sed 's/^/::error::/'; exit 1; }
+      - run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ZTEMonitor.app Payload/
+          zip -qr ZTEMonitor.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ZTEMonitor-ipa
+          path: ZTEMonitor.ipa

@@ -1,0 +1,17 @@
+workflows:
+  ios-unsigned:
+    name: ZTEMonitor unsigned IPA
+    instance_type: mac_mini_m2
+    environment:
+      xcode: latest
+    scripts:
+      - name: Generate project
+        script: brew install xcodegen && xcodegen
+      - name: Build IPA
+        script: |
+          xcodebuild -project ZTEMonitor.xcodeproj -scheme ZTEMonitor -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/ZTEMonitor.app Payload/
+          zip -qr ZTEMonitor.ipa Payload
+    artifacts:
+      - ZTEMonitor.ipa

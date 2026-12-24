@@ -1,0 +1,105 @@
+import SwiftUI
+import UserNotifications
+struct Sample: Identifiable { let id = Date(); let down, up: Double }
+@Observable @MainActor final class AppModel {
+  var router: (any RouterAPI)?
+  var snap = Snapshot(), samples: [Sample] = [], error: String?
+  var paused = false, demo = false, gaming = false
+  var blocked: [Device] = []
+  private var gamed: [Device] = []
+  var nicknames = UserDefaults.standard.dictionary(forKey: "nick") as? [String: String] ?? [:] { didSet { UserDefaults.standard.set(nicknames, forKey: "nick") } }
+  var allowed = Set(UserDefaults.standard.stringArray(forKey: "allow") ?? []) { didSet { UserDefaults.standard.set(Array(allowed), forKey: "allow") } }
+  var recipe = (UserDefaults.standard.data(forKey: "recipe").flatMap { try? JSONDecoder().decode(BlockRecipe.self, from: $0) }) ?? BlockRecipe() { didSet { UserDefaults.standard.set(try? JSONEncoder().encode(recipe), forKey: "recipe") } }
+  private var last: (Snapshot, Date)?
+  private var key: String { demo ? "demo" : "real" }
+  private func saveBlocked() { if !demo { UserDefaults.standard.set(blocked.map(\.mac), forKey: "blocked") } }
+  func connect(_ c: Credentials, demo: Bool) async {
+    self.demo = demo
+    let r: any RouterAPI = demo ? MockRouter() : ZTERouterService(c)
+    do {
+      _ = try await r.snapshot()
+      if !demo {
+        Keychain.save(c)
+        blocked = (UserDefaults.standard.stringArray(forKey: "blocked") ?? []).map { Device(mac: $0, name: $0, ip: "", link: "Blocked") }
+      }
+      router = r; error = nil
+      _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+    } catch { self.error = error.localizedDescription }
+  }
+  func poll() async {
+    last = nil
+    while !Task.isCancelled, let router {
+      do {
+        let s = try await router.snapshot(), now = Date()
+        if let (p, t) = last {
+          let dt = now.timeIntervalSince(t)
+          let mbps = { (new: Double, old: Double) in max(0, new - old) * 8 / dt / 1e6 }
+          samples = Array((samples + [Sample(down: mbps(s.sent, p.sent), up: mbps(s.received, p.received))]).suffix(60))
+        }
+        last = (s, now); snap = s; error = nil
+        alertNew(s.devices)
+      } catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+      try? await Task.sleep(for: .seconds(2.5))
+    }
+    let r = router
+    await Task.detached { await r?.logout() }.value
+  }
+  private func alertNew(_ devices: [Device]) {
+    let stored = UserDefaults.standard.stringArray(forKey: "known-\(key)")
+    var known = Set(stored ?? [])
+    for d in devices where !known.contains(d.mac) {
+      known.insert(d.mac)
+      guard stored != nil else { continue }
+      let c = UNMutableNotificationContent()
+      c.title = "New device on your network"; c.body = "\(d.name) (\(d.mac))"; c.sound = .default
+      UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: d.mac, content: c, trigger: nil))
+    }
+    UserDefaults.standard.set(Array(known), forKey: "known-\(key)")
+  }
+  func setBlocked(_ d: Device, _ on: Bool) async {
+    do {
+      try await router?.setBlocked(d.mac, on, recipe: recipe)
+      blocked.removeAll { $0.mac == d.mac }
+      if on { blocked.append(d) }
+      saveBlocked()
+      UINotificationFeedbackGenerator().notificationOccurred(.success)
+    } catch {
+      self.error = error.localizedDescription
+      UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
+  }
+  func toggleGaming() async {
+    if !gaming && allowed.isEmpty { error = "Whitelist this iPhone first (swipe right on it in Devices)"; return }
+    gaming.toggle()
+    if gaming { gamed = snap.devices.filter { d in !allowed.contains(d.mac) && !blocked.contains { $0.mac == d.mac } } }
+    for d in gamed { await setBlocked(d, gaming) }
+  }
+}
+final class Notifier: NSObject, UNUserNotificationCenterDelegate {
+  func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [.banner, .sound] }
+}
+@main struct ZTEMonitorApp: App {
+  @State private var model = AppModel()
+  @Environment(\.scenePhase) private var phase
+  private let notifier = Notifier()
+  init() { UNUserNotificationCenter.current().delegate = notifier }
+  var body: some Scene {
+    WindowGroup {
+      Group {
+        if model.router == nil { LoginView() } else {
+          TabView {
+            DashboardView().tabItem { Label("Dashboard", systemImage: "speedometer") }
+            DevicesView().tabItem { Label("Devices", systemImage: "desktopcomputer") }
+            FiberHealthView().tabItem { Label("Fiber", systemImage: "cable.connector") }
+            SettingsView().tabItem { Label("Settings", systemImage: "gear") }
+          }
+        }
+      }
+      .environment(model)
+      // restarts on resume; cancels (and logs out) in background or when paused
+      .task(id: "\(model.router != nil)\(phase == .background)\(model.paused)") {
+        if phase != .background && !model.paused { await model.poll() }
+      }
+    }
+  }
+}
