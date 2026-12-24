@@ -124,10 +124,12 @@ actor ZTERouterService: RouterAPI {
       DiagnosticsStore.shared.log("ERROR", "SESSION", "Router login rejected; responseEmpty=\(reply.isEmpty), lockSeconds=\(lock), routerMessagePresent=\(!msg.isEmpty).")
       throw RouterError(msg.isEmpty ? "Login failed or locked" : msg)
     }
-    _ = try await request("")
+    let authenticatedHome = try await request("")
     loggedIn = true
     loggedSessionTimeout = false
-    DiagnosticsStore.shared.log("INFO", "SESSION", "Router login succeeded.")
+    let qosMenus = ["qosType", "qosQueue", "qosSpeed", "qosShaper"]
+      .map { "\($0)=\(authenticatedHome.contains($0))" }.joined(separator: ", ")
+    DiagnosticsStore.shared.log("INFO", "SESSION", "Router login succeeded. Authenticated home exposes menu markers: \(qosMenus); scanMenu=\(authenticatedHome.contains("wlanStaScanAP")).")
   }
   /// Serialises operations: the router needs view-then-data with nothing in between.
   private func exclusive<T>(_ work: () async throws -> T) async throws -> T {
