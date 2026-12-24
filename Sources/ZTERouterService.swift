@@ -341,7 +341,11 @@ actor ZTERouterService: RouterAPI {
       var s = Snapshot()
       for i in try await page("ponopticalinfo", "optical_info_lua.lua") {
         if let v = i["RxPower"] { s.rx = Double(v); s.tx = Double(i["TxPower"] ?? ""); s.temp = Double(i["Temp"] ?? "") }
-        if let l = i["LosInfo"] { s.los = l == "1" }
+        if let l = i["LosInfo"] {
+          s.losReported = true
+          let value = l.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+          s.los = ["1", "true", "yes", "on", "los", "loss"].contains(value)
+        }
       }
       for i in try await page("statusMgr", "devmgr_statusmgr_lua.lua") {
         let cores = (1...4).compactMap { Double(i["CpuUsage\($0)"] ?? "") }
@@ -563,7 +567,11 @@ actor ZTERouterService: RouterAPI {
       wifiBand($0) == band && ($0["BandWidth"] ?? "") == width
     }
     let raw = matching?["ChannelList"] ?? radio["ChannelList"] ?? ""
-    return raw.components(separatedBy: CharacterSet(charactersIn: ",; /|")).compactMap(Int.init)
+    let maximum = band == "2.4 GHz" ? 14 : 233
+    let valid = raw.components(separatedBy: CharacterSet(charactersIn: ",; /|"))
+      .compactMap(Int.init)
+      .filter { $0 >= 1 && $0 <= maximum }
+    return Array(Set(valid)).sorted()
   }
   func wifiConfiguration() async throws -> WiFiConfiguration {
     try await exclusive {
@@ -627,6 +635,7 @@ actor ZTERouterService: RouterAPI {
     DiagnosticsStore.shared.log("INFO", "WIFI", "Starting nearby access-point scan for 2.4 GHz and 5 GHz.")
     return try await exclusive {
       var found: [WiFiNeighbor] = []
+      var seen = Set<String>()
       for (band, queryValue) in [("2.4 GHz", "ScanAP"), ("5 GHz", "ScanAP5g")] {
         try await openMenuView("wlanStaScanAP")
         guard let pageToken = writeToken, !pageToken.isEmpty else {
@@ -636,14 +645,21 @@ actor ZTERouterService: RouterAPI {
         let rows = try parse(xml, context: "Wi-Fi scan \(band)")
         DiagnosticsStore.shared.log("DEBUG", "WIFI", "\(band) scan returned \(rows.count) rows.")
         for row in rows {
+          let ssid = row["Essid"] ?? ""
+          let bssid = row["MacAddr"] ?? ""
+          let maximumChannel = band == "2.4 GHz" ? 14 : 233
+          let channel = Int(row["Channel"] ?? "").flatMap { (1...maximumChannel).contains($0) ? $0 : nil }
+          let secondary = Int(row["ScndChannel"] ?? "").flatMap { (1...233).contains($0) ? $0 : nil }
+          let identity = "\(band)|\(bssid.uppercased())|\(ssid)|\(channel ?? 0)"
+          guard seen.insert(identity).inserted else { continue }
           found.append(WiFiNeighbor(
-            ssid: row["Essid"] ?? "",
-            bssid: row["MacAddr"] ?? "",
+            ssid: ssid,
+            bssid: bssid,
             band: band,
             signal: row["Signal"] ?? "–",
             noise: row["Noise"] ?? "–",
-            channel: Int(row["Channel"] ?? ""),
-            secondaryChannel: Int(row["ScndChannel"] ?? "")
+            channel: channel,
+            secondaryChannel: secondary
           ))
         }
       }
