@@ -1,5 +1,4 @@
 import Foundation
-import UIKit
 
 /// A bounded, on-device diagnostic log. It never records request bodies or raw router replies.
 final class DiagnosticsStore: @unchecked Sendable {
@@ -23,7 +22,7 @@ final class DiagnosticsStore: @unchecked Sendable {
     try? (directory as NSURL).setResourceValue(true, forKey: .isExcludedFromBackupKey)
     let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown"
     let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "unknown"
-    log("INFO", "APP", "Diagnostics initialized; app=\(version) (\(build)), iOS=\(UIDevice.current.systemVersion), device=\(UIDevice.current.model).")
+    log("INFO", "APP", "Diagnostics initialized; app=\(version) (\(build)), iOS=\(ProcessInfo.processInfo.operatingSystemVersionString), device=\(ProcessInfo.processInfo.operatingSystemVersionString).")
   }
 
   var logFileURL: URL {
@@ -82,8 +81,8 @@ final class DiagnosticsStore: @unchecked Sendable {
     ZTE Monitor diagnostic report
     Generated: \(ISO8601DateFormatter().string(from: Date()))
     App version/build: \(version) (\(build))
-    iOS: \(UIDevice.current.systemVersion)
-    Device family: \(UIDevice.current.model)
+    iOS: \(ProcessInfo.processInfo.operatingSystemVersionString)
+    Device family: \(ProcessInfo.processInfo.operatingSystemVersionString)
     Privacy: request bodies, passwords, Wi-Fi keys and session tokens are not recorded.
     Router responses are summarized; raw response bodies are not included.
     ------------------------------------------------------------------------
