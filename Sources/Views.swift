@@ -32,33 +32,78 @@ struct Dial: View {
     }.frame(maxWidth: .infinity)
   }
 }
+extension View {
+  func card() -> some View { padding().frame(maxWidth: .infinity, alignment: .leading).background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20)) }
+}
+struct Tile: View {
+  let title, value, icon: String
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
+      Text(value).font(.title2.bold().monospacedDigit())
+    }.card()
+  }
+}
 struct DashboardView: View {
   @Environment(AppModel.self) private var model
+  @State private var confirmGaming = false
+  private func total(_ id: String) -> Double { model.rates[id].map { $0.down + $0.up } ?? 0 }
   var body: some View {
     @Bindable var model = model
-    List {
-      if let e = model.error { Text(e).foregroundStyle(.red) }
-      HStack {
-        let s = model.samples.last
-        let top = max(100, model.samples.map(\.down).max() ?? 0)
-        Dial(title: "Download", value: s?.down ?? 0, range: 0...top, unit: "Mbps", color: .blue)
-        Dial(title: "Upload", value: s?.up ?? 0, range: 0...top, unit: "Mbps", color: .green)
+    let now = model.samples.last
+    let links = model.snap.links.sorted { total($0.id) > total($1.id) }
+    let peak = max(1, links.map { total($0.id) }.max() ?? 1)
+    NavigationStack {
+      ScrollView {
+        VStack(spacing: 14) {
+          if let e = model.error { Text(e).foregroundStyle(.red).card() }
+          VStack(alignment: .leading) {
+            HStack {
+              speed("Download", now?.down ?? 0, "arrow.down")
+              Spacer()
+              speed("Upload", now?.up ?? 0, "arrow.up")
+            }
+            Chart(model.samples) { p in
+              AreaMark(x: .value("Time", p.id), y: .value("Mbps", p.down), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Down")).interpolationMethod(.monotone).opacity(0.6)
+              AreaMark(x: .value("Time", p.id), y: .value("Mbps", p.up), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Up")).interpolationMethod(.monotone).opacity(0.6)
+            }.chartXAxis(.hidden).frame(height: 160)
+          }.card()
+          LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
+            Tile(title: "CPU", value: model.snap.cpu.map { "\(Int($0))%" } ?? "–", icon: "cpu")
+            Tile(title: "Memory", value: model.snap.mem.map { "\(Int($0))%" } ?? "–", icon: "memorychip")
+            Tile(title: "Fiber RX", value: model.snap.rx.map { String(format: "%.1f dBm", $0) } ?? "–", icon: "light.max")
+            Tile(title: "Uptime", value: model.snap.uptime.map { "\($0 / 86400)d \($0 % 86400 / 3600)h" } ?? "–", icon: "clock")
+          }
+          VStack(alignment: .leading, spacing: 12) {
+            Text("Busiest networks and ports").font(.headline)
+            ForEach(links) { l in
+              VStack(alignment: .leading, spacing: 4) {
+                Text(l.name).font(.subheadline)
+                ProgressView(value: min(total(l.id) / peak, 1))
+                Text(String(format: "↓ %.1f   ↑ %.1f Mbps", model.rates[l.id]?.down ?? 0, model.rates[l.id]?.up ?? 0)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+              }
+            }
+          }.card()
+          VStack(alignment: .leading, spacing: 10) {
+            Button(model.gaming ? "Stop Gaming Mode" : "Gaming Mode", systemImage: "gamecontroller.fill") {
+              if model.gaming { Task { await model.toggleGaming() } } else { confirmGaming = true }
+            }.buttonStyle(.borderedProminent)
+            Text("Blocks every device you haven't whitelisted. Needs the block request set in Settings.").font(.caption).foregroundStyle(.secondary)
+            Toggle("Pause Polling", isOn: $model.paused)
+          }.card()
+        }.padding()
       }
-      Chart(model.samples) { s in
-        AreaMark(x: .value("Time", s.id), y: .value("Mbps", s.down), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Down")).opacity(0.5)
-        AreaMark(x: .value("Time", s.id), y: .value("Mbps", s.up), stacking: .unstacked).foregroundStyle(by: .value("Direction", "Up")).opacity(0.5)
-      }.frame(height: 180)
-      Section("Traffic by network and port") {
-        ForEach(model.snap.links) { l in
-          let r = model.rates[l.id]
-          LabeledContent(l.name, value: String(format: "↓ %.1f  ↑ %.1f Mbps", r?.down ?? 0, r?.up ?? 0))
-        }
+      .background(Color(.systemGroupedBackground))
+      .navigationTitle("My Router")
+      .confirmationDialog("Block all non-whitelisted devices? Whitelist this iPhone and your access point first.", isPresented: $confirmGaming, titleVisibility: .visible) {
+        Button("Start Gaming Mode", role: .destructive) { Task { await model.toggleGaming() } }
       }
-      Button(model.gaming ? "Stop Gaming Mode" : "Gaming Mode", systemImage: "gamecontroller.fill") { Task { await model.toggleGaming() } }
-      Toggle("Pause Polling", isOn: $model.paused)
-      LabeledContent("CPU", value: model.snap.cpu.map { "\(Int($0))%" } ?? "–")
-      LabeledContent("Memory", value: model.snap.mem.map { "\(Int($0))%" } ?? "–")
-      LabeledContent("Uptime", value: model.snap.uptime.map { "\($0 / 86400)d \($0 % 86400 / 3600)h \($0 % 3600 / 60)m" } ?? "–")
+    }
+  }
+  private func speed(_ title: String, _ value: Double, _ icon: String) -> some View {
+    VStack(alignment: .leading) {
+      Label(title, systemImage: icon).font(.caption).foregroundStyle(.secondary)
+      Text(String(format: "%.1f", value)).font(.system(size: 40, weight: .bold, design: .rounded)).monospacedDigit().contentTransition(.numericText()) + Text(" Mbps").font(.footnote)
     }
   }
 }
@@ -66,18 +111,24 @@ struct DevicesView: View {
   @Environment(AppModel.self) private var model
   @State private var editing: Device?
   @State private var nick = ""
+  @State private var search = ""
   var body: some View {
     let online = model.snap.devices.filter { d in !model.blocked.contains { $0.mac == d.mac } }
     NavigationStack {
       List {
         if let e = model.error { Text(e).foregroundStyle(.red) }
-        ForEach(online + model.blocked) { d in
+        let all = (online + model.blocked).filter { d in search.isEmpty || "\(model.nicknames[d.mac] ?? d.name) \(d.ip) \(d.mac)".localizedCaseInsensitiveContains(search) }
+        let groups = Dictionary(grouping: all, by: \.link)
+        ForEach(groups.keys.sorted(), id: \.self) { group in
+         Section("\(group) · \(groups[group]?.count ?? 0)") {
+          // strongest signal first
+          ForEach((groups[group] ?? []).sorted { ($0.rssi ?? -999) > ($1.rssi ?? -999) }) { d in
           let isBlocked = model.blocked.contains { $0.mac == d.mac }
           HStack {
             Image(systemName: isBlocked ? "snowflake" : d.icon).frame(width: 30)
             VStack(alignment: .leading) {
               Text(model.nicknames[d.mac] ?? d.name)
-              Text("\(d.link) · \(d.ip) · \(d.mac)").font(.caption).foregroundStyle(.secondary)
+              Text("\(d.ip) · \(d.mac)\(d.rssi.map { " · \($0) dBm" } ?? "")").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             if model.allowed.contains(d.mac) { Image(systemName: "star.fill").foregroundStyle(.yellow) }
@@ -93,8 +144,11 @@ struct DevicesView: View {
           .swipeActions(edge: .leading) {
             Button("Whitelist") { model.allowed.formSymmetricDifference([d.mac]) }.tint(.yellow)
           }
+          }
+         }
         }
       }
+      .searchable(text: $search)
       .navigationTitle("Devices")
       .alert("Nickname", isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
         TextField("Name", text: $nick)
